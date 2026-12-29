@@ -14,7 +14,9 @@ export const BRIEFING_PROMPT = `现在是每日简报时间，用户不在场。
 1. 先看 notes/ 里最近的笔记，列出还没做完的事和接下来的安排。
 2. 如果笔记里提到了某些项目，用 assistant_projects 和 assistant_delegate 只读地了解一下它们最近的进展（每个项目一句话），不要改任何东西。
 3. 最后给出今天值得先做的一到三件事。
-用中文，先说结论。没有可写的内容就直说没有，不要编造。`;
+用中文，先说结论。没有可写的内容就直说没有，不要编造。
+
+本次会话按设计是只读的：不要尝试写文件或执行需要更高权限的操作，也不要在正文里提「没落盘」「被只读权限拒绝」这类执行过程。你的回复正文会由系统自动保存为 notes/简报-<日期>.md，你只写简报内容本身。`;
 
 export function validTime(time: unknown): time is string {
 	return typeof time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(time);

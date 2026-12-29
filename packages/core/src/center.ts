@@ -108,6 +108,9 @@ export class CenterService {
 	private ticketCache: Ticket | undefined;
 	private handshaking: Promise<Ticket | undefined> | undefined;
 	private handshakeFailedAt = 0;
+	private ticketExpiresAt = 0;
+	/** Whether the gateway saved last run was already re-registered from the cache in this one. */
+	private primed = false;
 	private proxy: SigningProxy | undefined;
 
 	constructor(opts: CenterOptions) {
@@ -512,6 +515,8 @@ export class CenterService {
 		this.handshaking ??= this.handshake().finally(() => {
 			this.handshaking = undefined;
 		});
+		// A ticket that has not expired still signs: a slow or dead Center must not hold the model request up, or take the ticket away.
+		if (!force && this.ticketCache && Date.now() < this.ticketExpiresAt) return this.ticketCache;
 		return this.handshaking;
 	}
 
@@ -529,7 +534,9 @@ export class CenterService {
 			const signKey = str(r.signKey);
 			if (!ticket || !signKey) throw new AppError("centerError", { code: "bad_handshake" });
 			// Tickets live an hour; renew ten minutes early.
-			this.ticketCache = { ticket, signKey, renewAt: Date.now() + Math.max(60, (num(r.expiresIn) ?? 3600) - 600) * 1000 };
+			const life = num(r.expiresIn) ?? 3600;
+			this.ticketCache = { ticket, signKey, renewAt: Date.now() + Math.max(60, life - 600) * 1000 };
+			this.ticketExpiresAt = Date.now() + life * 1000;
 			this.handshakeFailedAt = 0;
 			return this.ticketCache;
 		} catch (err) {
@@ -567,10 +574,11 @@ export class CenterService {
 	 * and key. Undefined when signed out or when this login has no usable device key; a network failure while refreshing
 	 * the token throws, so the caller retries later.
 	 */
-	async linkCredentials(): Promise<{ url: string; token: string; sid: string; key: DeviceKey } | undefined> {
+	async linkCredentials(fresh = false): Promise<{ url: string; token: string; sid: string; key: DeviceKey } | undefined> {
 		const s = await this.load();
 		if (!s.refreshToken || !isUsableDeviceKey(s.deviceKey)) return undefined;
 		const key = s.deviceKey;
+		if (fresh) s.accessExp = 0;
 		const token = await this.accessToken();
 		const sid = token ? sessionIdFromJwt(token) : undefined;
 		if (!token || !sid) return undefined;
@@ -596,6 +604,10 @@ export class CenterService {
 	async syncGateway(): Promise<void> {
 		if (this.opts.config.get().centerGatewayHidden) return this.removeGateway();
 		const s = await this.load();
+		// The saved gateway points at last run's loopback port. Move it to this run's from the cache before asking the
+		// Center anything: a slow or dead one would leave chats on a dead address until every request timed out.
+		if (!this.primed && s.cachedConfig && (!s.refreshToken || s.gatewayKey)) await this.applyGateway(s, s.cachedConfig, s.cachedPromo);
+		this.primed = true;
 		let r: Json | undefined;
 		try {
 			r = asObj(s.refreshToken ? await this.authed("GET", "/api/v1/gateway/config") : await this.http("GET", "/api/v1/gateway/config"));
@@ -620,6 +632,19 @@ export class CenterService {
 			s.cachedPromo = promo;
 			await this.save();
 		} else promo = s.cachedPromo;
+		if (s.refreshToken && !s.gatewayKey) {
+			// The key is only shown at login; this device lost it, so mint a new one.
+			const k = asObj(await this.authed("POST", "/api/v1/gateway/key/rotate"));
+			const key = str(k.gatewayKey) ?? str(k.key);
+			if (!key) throw new AppError("centerError", { code: "no_gateway_key" });
+			s.gatewayKey = key;
+			await this.save();
+		}
+		await this.applyGateway(s, r, promo);
+	}
+
+	/** Writes the `bambao` gateway from what the Center said (or what is cached of it). */
+	private async applyGateway(s: CenterState, r: Json, promo: Json | undefined): Promise<void> {
 		const perUsd = num(promo?.pointsPerUsd) ?? 0;
 		const prices = new Map<string, { input: number; output: number }>();
 		if (perUsd > 0) {
@@ -630,14 +655,6 @@ export class CenterService {
 				const o = num(m.out1k);
 				if (id && i !== undefined && o !== undefined) prices.set(id, { input: (i / perUsd) * 1000, output: (o / perUsd) * 1000 });
 			}
-		}
-		if (s.refreshToken && !s.gatewayKey) {
-			// The key is only shown at login; this device lost it, so mint a new one.
-			const k = asObj(await this.authed("POST", "/api/v1/gateway/key/rotate"));
-			const key = str(k.gatewayKey) ?? str(k.key);
-			if (!key) throw new AppError("centerError", { code: "no_gateway_key" });
-			s.gatewayKey = key;
-			await this.save();
 		}
 		const format = (GATEWAY_FORMATS as readonly string[]).includes(String(r.format)) ? (r.format as GatewayFormat) : "openai-completions";
 		const modelFormats = (v: unknown): GatewayFormat[] => (Array.isArray(v) ? v.filter((f): f is GatewayFormat => (GATEWAY_FORMATS as readonly string[]).includes(String(f))) : []);

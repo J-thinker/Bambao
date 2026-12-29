@@ -1,7 +1,7 @@
 // The standing connection to the Center's device link (/api/v1/devices/link, docs/own-device-models-phase1.md §1):
 // signs in with the device key, keeps the account's device list (welcome + presence), answers pings, carries the
-// opaque relay frames, and reconnects with backoff. It never connects while signed out, and stops trying after the
-// Center refused the device until the login changes.
+// opaque relay frames, and reconnects with backoff. It never connects while signed out; after the Center refused the
+// device it only tries every few minutes, with a fresh token.
 import { linkPayload, signBytes, type DeviceKey } from "../center-device-key.ts";
 import type { SocketFactory, SocketLike } from "../agent/remote/link.ts";
 
@@ -48,11 +48,17 @@ export const CLOSE_REPLACED = 4009;
 export const BACKOFF_MIN_MS = 1_000;
 export const BACKOFF_MAX_MS = 30_000;
 export const IDLE_MS = 60_000;
-/** After a refusal (4001/4003) the link tries exactly once more after this long (e.g. a clock that was off), then waits for a new sign-in. */
+/** After a refusal (4001/4003) the link tries again this often (a token that expired in sleep, a clock that was off). */
 export const REFUSED_RETRY_MS = 5 * 60_000;
 
+/** The server pings every 25 s: a link silent for longer than this is suspect when someone needs it. */
+export const STALE_MS = 35_000;
+/** Someone waiting for the link cuts the backoff short, but no more often than this. */
+export const WAKE_MIN_MS = 3_000;
+
 export interface DeviceLinkOptions {
-	credentials: () => Promise<LinkCredentials | undefined>;
+	/** `fresh` after a refusal: the access token is not to be trusted, get a new one. */
+	credentials: (fresh?: boolean) => Promise<LinkCredentials | undefined>;
 	/** This device's name as shown to the others (1-64 characters). */
 	name: () => string;
 	appVersion: string;
@@ -92,10 +98,13 @@ export class DeviceLinkClient {
 	private readonly factory: SocketFactory;
 	private socket: SocketLike | undefined;
 	private running = false;
-	/** The Center refused this device (4001/4003); nothing is tried again until the login changes. */
+	/** The Center refused this device (4001/4003); only the slow retry runs until a welcome or a login change. */
 	private refused = false;
-	/** The one delayed retry after a refusal was already spent (reset by a welcome or a login change). */
-	private refusedRetried = false;
+	/** The next credentials must carry a newly issued token. */
+	private staleToken = false;
+	/** Epoch ms of the last connect attempt, and of the last frame heard. */
+	private triedAt = 0;
+	private heardAt = 0;
 	private refusedTimer: ReturnType<typeof setTimeout> | undefined;
 	/** Set by stop(): a later login change must not bring the link back. start() clears it. */
 	private disposed = false;
@@ -160,10 +169,25 @@ export class DeviceLinkClient {
 	authChanged(): void {
 		if (this.disposed) return;
 		this.refused = false;
-		this.refusedRetried = false;
+		this.staleToken = false;
 		this.attempt = 0;
 		this.reset();
 		this.running = true;
+		void this.connect();
+	}
+
+	/** Someone needs the link now: reconnect without sitting out the backoff, and replace a link that went quiet. */
+	wake(): void {
+		if (!this.running || this.refused) return;
+		if (this.welcomed) {
+			if (Date.now() - this.heardAt <= STALE_MS) return;
+			this.attempt = 0;
+			this.dropSocket();
+			this.lost(undefined);
+		}
+		if (!this.retryTimer || Date.now() - this.triedAt < WAKE_MIN_MS) return;
+		clearTimeout(this.retryTimer);
+		this.retryTimer = undefined;
 		void this.connect();
 	}
 
@@ -191,9 +215,11 @@ export class DeviceLinkClient {
 	private async connect(): Promise<void> {
 		if (!this.running || this.refused) return;
 		const gen = ++this.generation;
+		this.triedAt = Date.now();
 		let creds: LinkCredentials | undefined;
 		try {
-			creds = await this.opts.credentials();
+			creds = await this.opts.credentials(this.staleToken);
+			this.staleToken = false;
 		} catch {
 			// The Center could not be reached to refresh the token: try again later.
 			if (gen === this.generation) this.scheduleRetry();
@@ -223,6 +249,7 @@ export class DeviceLinkClient {
 		ws.onmessage = (ev) => {
 			if (this.socket !== ws) return;
 			this.touch();
+			this.heardAt = Date.now();
 			const frame = parseFrame(ev.data);
 			if (frame) this.handle(frame);
 		};
@@ -239,7 +266,6 @@ export class DeviceLinkClient {
 				this.table = new Map((Array.isArray(frame.devices) ? frame.devices : []).filter(isDevice).map((d) => [d.id, d]));
 				this.welcomed = true;
 				this.attempt = 0;
-				this.refusedRetried = false;
 				this.opts.onChange?.();
 				return;
 			}
@@ -292,12 +318,8 @@ export class DeviceLinkClient {
 		}
 		if (code === CLOSE_UNAUTHORIZED || code === CLOSE_KEY_REQUIRED) {
 			this.refused = true;
-			if (this.refusedRetried) {
-				this.opts.log?.(`[devices] center refused the device link again (${code}); waiting for a new sign-in`);
-				return;
-			}
-			this.refusedRetried = true;
-			this.opts.log?.(`[devices] center refused the device link (${code}); trying once more in ${REFUSED_RETRY_MS / 60_000} minutes`);
+			this.staleToken = true;
+			this.opts.log?.(`[devices] center refused the device link (${code}); trying again in ${REFUSED_RETRY_MS / 60_000} minutes`);
 			this.refusedTimer = setTimeout(() => {
 				this.refusedTimer = undefined;
 				if (!this.running) return;

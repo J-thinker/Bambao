@@ -9,6 +9,7 @@ export function pickSyncSettings(s: HostSettings): SyncSettings {
 		defaultPermission: s.defaultPermission,
 		defaultThinking: s.defaultThinking,
 		goalTurns: s.goalTurns,
+		toolTimeoutMinutes: s.toolTimeoutMinutes,
 		compactPercent: s.compactPercent,
 		worktreeMode: s.worktreeMode,
 		worktreeDefault: s.worktreeDefault,
@@ -25,7 +26,7 @@ export function cleanSyncSettings(raw: unknown): Partial<SyncSettings> {
 	const out: Record<string, unknown> = {};
 	for (const k of ["autoCompaction", "worktreeDefault", "worktreeAutoPull"]) if (typeof r[k] === "boolean") out[k] = r[k];
 	for (const k of ["defaultAgent", "defaultPermission", "defaultThinking", "worktreeMode", "worktreeStrategy"]) if (typeof r[k] === "string") out[k] = r[k];
-	for (const k of ["goalTurns", "compactPercent", "recycleDays"]) if (typeof r[k] === "number" && Number.isFinite(r[k])) out[k] = r[k];
+	for (const k of ["goalTurns", "toolTimeoutMinutes", "compactPercent", "recycleDays"]) if (typeof r[k] === "number" && Number.isFinite(r[k])) out[k] = r[k];
 	return out as Partial<SyncSettings>;
 }
 

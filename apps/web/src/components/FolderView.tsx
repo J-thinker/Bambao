@@ -3,6 +3,7 @@ import { Check, ChevronRight, File, FilePlus, Folder, FolderOpen, FolderPlus, Lo
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FolderListing } from "@bambao/protocol";
 import { buildMarks, type FolderMarks, joinPath, relativeTo } from "../lib/folderMarks.ts";
+import { confirmDialog } from "../lib/dialogs.ts";
 import { defineMessages, useT } from "../lib/i18n.ts";
 import { useChangedFiles } from "../lib/sessionChanges.ts";
 import { openFile, pluginCall, useStore } from "../lib/store.ts";
@@ -26,7 +27,8 @@ const M = defineMessages({
 		newFolder: "新建文件夹",
 		rename: "重命名",
 		remove: "删除",
-		confirmRemove: "再点一次确认删除",
+		confirmRemove: "删除文件「{name}」？此操作无法撤销。",
+		confirmRemoveDir: "删除文件夹「{name}」及其中的全部内容？此操作无法撤销。",
 		namePlaceholder: "名称",
 		confirm: "确定",
 		cancel: "取消",
@@ -47,7 +49,8 @@ const M = defineMessages({
 		newFolder: "New folder",
 		rename: "Rename",
 		remove: "Delete",
-		confirmRemove: "Click again to delete",
+		confirmRemove: "Delete the file \"{name}\"? This cannot be undone.",
+		confirmRemoveDir: "Delete the folder \"{name}\" and everything in it? This cannot be undone.",
 		namePlaceholder: "Name",
 		confirm: "OK",
 		cancel: "Cancel",
@@ -120,7 +123,6 @@ export function FolderView({ cwd, onOpenFile, preview }: { cwd: string; onOpenFi
 	const [query, setQuery] = useState("");
 	const [onlyChanged, setOnlyChanged] = useState(false);
 	const [editing, setEditing] = useState<Editing | null>(null);
-	const [confirming, setConfirming] = useState<string | null>(null);
 	const [problem, setProblem] = useState("");
 	const streaming = useStore((s) => s.session?.isStreaming ?? false);
 	// The files this chat changed (the same list as the changes tab, so a worktree chat works too).
@@ -163,7 +165,6 @@ export function FolderView({ cwd, onOpenFile, preview }: { cwd: string; onOpenFi
 		try {
 			await pluginCall("folder", method, { ...params, cwd });
 			setEditing(null);
-			setConfirming(null);
 			for (const p of new Set(touched)) void load(p);
 			return true;
 		} catch (err) {
@@ -174,10 +175,10 @@ export function FolderView({ cwd, onOpenFile, preview }: { cwd: string; onOpenFi
 	const parentOf = (abs: string) => {
 		const i = Math.max(abs.lastIndexOf("/"), abs.lastIndexOf("\\"));
 		const dir = i > 0 ? abs.slice(0, i) : "";
-		return dir === rootPath ? "" : dir;
+		// A drive root keeps its trailing separator ("D:\\"), the folder part of its entries does not.
+		return dir === rootPath.replace(/[\\/]+$/, "") ? "" : dir;
 	};
 	const startCreate = (kind: "file" | "dir", parent: string) => {
-		setConfirming(null);
 		setEditing({ kind, parent });
 		if (parent && !open.has(parent)) {
 			setOpen(new Set(open).add(parent));
@@ -192,6 +193,12 @@ export function FolderView({ cwd, onOpenFile, preview }: { cwd: string; onOpenFi
 		editing?.kind === "rename" && editing.path === e.path ? (
 			<NameInput depth={depth} initial={e.name} dir={e.dir} onCancel={() => setEditing(null)} onSubmit={(name) => void act("rename", { path: e.path, name }, [parentOf(e.path)])} />
 		) : null;
+	const remove = async (e: { path: string; name: string; dir: boolean }) => {
+		if (!(await confirmDialog(t(e.dir ? "confirmRemoveDir" : "confirmRemove", { name: e.name }), { danger: true, confirmLabel: t("remove") }))) return;
+		if (!(await act("remove", { path: e.path }, [parentOf(e.path)]))) return;
+		// The previewed file went with it, on its own or inside the folder.
+		setPicked((p) => (p && (p.path === e.path || p.path.startsWith(`${e.path}/`) || p.path.startsWith(`${e.path}\\`)) ? null : p));
+	};
 	const actions = (e: { path: string; name: string; dir: boolean }) => (
 		<span className="mr-1 hidden shrink-0 items-center gap-0.5 group-hover:flex max-md:flex">
 			{e.dir && (
@@ -200,15 +207,8 @@ export function FolderView({ cwd, onOpenFile, preview }: { cwd: string; onOpenFi
 					<IconBtn title={t("newFolder")} onClick={() => startCreate("dir", e.path)}><FolderPlus className="size-3.5" /></IconBtn>
 				</>
 			)}
-			<IconBtn title={t("rename")} onClick={() => { setConfirming(null); setEditing({ kind: "rename", path: e.path, name: e.name, dir: e.dir }); }}><Pencil className="size-3.5" /></IconBtn>
-			<IconBtn
-				title={confirming === e.path ? t("confirmRemove") : t("remove")}
-				danger={confirming === e.path}
-				onClick={() => {
-					if (confirming !== e.path) setConfirming(e.path);
-					else void act("remove", { path: e.path }, [parentOf(e.path)]).then(() => picked?.path === e.path && setPicked(null));
-				}}
-			>
+			<IconBtn title={t("rename")} onClick={() => { setEditing({ kind: "rename", path: e.path, name: e.name, dir: e.dir }); }}><Pencil className="size-3.5" /></IconBtn>
+			<IconBtn title={t("remove")} onClick={() => void remove(e)}>
 				<Trash2 className="size-3.5" />
 			</IconBtn>
 		</span>
@@ -373,9 +373,9 @@ function Row({ depth, children }: { depth: number; children: React.ReactNode }) 
 	);
 }
 
-function IconBtn({ title, onClick, danger, children }: { title: string; onClick: () => void; danger?: boolean; children: React.ReactNode }) {
+function IconBtn({ title, onClick, children }: { title: string; onClick: () => void; children: React.ReactNode }) {
 	return (
-		<button type="button" onClick={onClick} title={title} aria-label={title} className={clsx("grid size-5 shrink-0 place-items-center rounded hover:bg-ink-700", danger ? "bg-rose-500/20 text-rose-400" : "text-ink-400 hover:text-ink-100")}>
+		<button type="button" onClick={onClick} title={title} aria-label={title} className="grid size-5 shrink-0 place-items-center rounded text-ink-400 hover:bg-ink-700 hover:text-ink-100">
 			{children}
 		</button>
 	);

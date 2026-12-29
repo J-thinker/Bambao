@@ -11,7 +11,7 @@ import { userMcpServers } from "./user-mcp.ts";
 export type PolicyApplyResult = { live: LaunchPolicyKey[]; nextTurn: LaunchPolicyKey[]; unsupported: LaunchPolicyKey[] };
 
 export interface PolicyCoordinatorDeps {
-	settings: () => { autoCompaction: boolean; compactPercent: number };
+	settings: () => { autoCompaction: boolean; compactPercent: number; toolTimeoutMinutes?: number };
 	plugins: PluginHost;
 	emit: (sessionId: string, e: SessionEvent) => void;
 }
@@ -59,8 +59,8 @@ export class PolicyCoordinator {
 	private async compute(sessionId: string | undefined, runtime: RuntimeKind, cwd: string): Promise<LaunchPolicy> {
 		const { plugins } = this.deps;
 		const [contribution, mcpServers] = await Promise.all([plugins.collectPolicy({ sessionId, runtime, cwd }), userMcpServers(plugins).catch(() => [])]);
-		const { autoCompaction, compactPercent } = this.deps.settings();
-		return computeLaunchPolicy({ autoCompaction, compactPercent, contribution, mcpServers });
+		const { autoCompaction, compactPercent, toolTimeoutMinutes } = this.deps.settings();
+		return computeLaunchPolicy({ autoCompaction, compactPercent, contribution, mcpServers, toolTimeoutMinutes });
 	}
 
 	/**
@@ -72,6 +72,7 @@ export class PolicyCoordinator {
 		if (seeded) {
 			this.tracked.set(id, { live, policy: seeded });
 			live.gate.modeTools = modeToolsOf(seeded);
+			live.gate.toolTimeoutMinutes = seeded.toolTimeoutMinutes;
 			return;
 		}
 		this.tracked.set(id, { live, policy: undefined });
@@ -82,6 +83,7 @@ export class PolicyCoordinator {
 			if (!entry || entry.live !== live || entry.policy) return;
 			this.tracked.set(id, { live, policy });
 			live.gate.modeTools = modeToolsOf(policy);
+			live.gate.toolTimeoutMinutes = policy.toolTimeoutMinutes;
 		} catch {
 			// A failing contributor leaves the chat on its defaults; the next invalidate tries again.
 		}
@@ -131,6 +133,7 @@ export class PolicyCoordinator {
 		if (!now || now.live !== entry.live) return;
 		const { session, gate } = entry.live;
 		gate.modeTools = modeToolsOf(next);
+		gate.toolTimeoutMinutes = next.toolTimeoutMinutes;
 		this.tracked.set(id, { live: entry.live, policy: next });
 		const changed = now.policy ? diffPolicy(now.policy, next) : [];
 		if (!changed.length) return;

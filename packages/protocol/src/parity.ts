@@ -46,7 +46,7 @@ export function supportedRuntimes(feature: ParityFeature): RuntimeKind[] {
 }
 
 /** Keys of the launch policy; carried by `policy_pending`. */
-export type LaunchPolicyKey = "autoCompaction" | "compactPercent" | "mode" | "veil" | "skills" | "mcp";
+export type LaunchPolicyKey = "autoCompaction" | "compactPercent" | "mode" | "veil" | "skills" | "mcp" | "toolTimeout";
 
 /** One server found in another tool's config (MCP import, screen 08). */
 export interface McpImportCandidate {

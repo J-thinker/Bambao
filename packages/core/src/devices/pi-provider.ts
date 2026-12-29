@@ -16,7 +16,7 @@ import {
 import { AppError, encodeError, type ErrorCode } from "@bambao/protocol";
 import { PartialBuilder } from "./partial.ts";
 import { PeerRpcError } from "./peer-rpc.ts";
-import { DEVICE_API, type DeviceModel, deviceModelId, deviceProviderId, type PiStreamParams, pickStreamOptions, splitDeviceModelId, STREAM_IDLE_MS, type WireEvent, type WireUpdate } from "./pi-wire.ts";
+import { DEVICE_API, type DeviceModel, deviceModelId, deviceProviderId, type PiStreamParams, OFFLINE_WAIT_MS, pickStreamOptions, RESEND_DELAY_MS, splitDeviceModelId, STREAM_IDLE_MS, TRANSIENT_PEER_CODES, type WireEvent, type WireUpdate } from "./pi-wire.ts";
 
 export type DeviceStatus = "ready" | "offline" | "not_open";
 
@@ -27,6 +27,8 @@ export interface DeviceLink {
 	stream(deviceId: string, params: PiStreamParams, opts: { signal: AbortSignal; onEvent: (data: unknown) => void }): Promise<unknown>;
 	/** Drops the E2E session with the device (it went quiet); the next request handshakes again. */
 	resetSession(deviceId: string): void;
+	/** A request is waiting for a device that reads as offline: reconnect now if this end is the cause. */
+	wake?(): void;
 }
 
 export interface DeviceProviderSpec {
@@ -42,8 +44,6 @@ export interface DeviceProviderOptions {
 	offlineWaitMs?: number;
 }
 
-/** A device (or this one's own link) that reads as offline is often just reconnecting: a request waits this long for it. */
-export const OFFLINE_WAIT_MS = 15_000;
 const OFFLINE_POLL_MS = 250;
 
 const LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -77,16 +77,20 @@ export function toPiModel(deviceId: string, m: DeviceModel): Model<Api> {
 	} as Model<Api>;
 }
 
-/** A device's failure as the app's localisable text. */
-function failureText(code: ErrorCode, device: string): string {
-	return encodeError(new AppError(code, { device }));
+/**
+ * A device's failure as the app's localisable text. `transient` adds the word "timeout", which PI's retry rule
+ * reads as worth another try; without it a lost connection ends the run.
+ */
+function failureText(code: ErrorCode, device: string, transient = false): string {
+	return encodeError(new AppError(code, { device, ...(transient ? { cause: "timeout" } : {}) }));
 }
 
 /** Maps a peer RPC failure to the text the user sees. */
 export function peerErrorText(err: unknown, device: string): string {
 	const code = err instanceof PeerRpcError ? err.code : undefined;
 	if (code === "not_open") return failureText("deviceModelNotOpen", device);
-	if (code === "device_offline" || code === "timeout" || code === "handshake_timeout" || code === "unknown_device" || code === "signed_out") return failureText("deviceModelOffline", device);
+	if (code && TRANSIENT_PEER_CODES.has(code)) return failureText("deviceModelOffline", device, true);
+	if (code === "unknown_device" || code === "signed_out") return failureText("deviceModelOffline", device);
 	if (code === "model_not_found") return failureText("deviceModelGone", device);
 	if (code === "busy") return failureText("deviceModelBusy", device);
 	return err instanceof Error ? err.message : String(err);
@@ -129,7 +133,7 @@ export function streamFromDevice(spec: Pick<DeviceProviderSpec, "deviceId" | "na
 		if (idle) clearTimeout(idle);
 		idle = setTimeout(() => {
 			// Nothing at all for too long, keepalives included: the link is dead, and so is the session over it.
-			fail(failureText("deviceModelOffline", spec.name));
+			fail(failureText("deviceModelOffline", spec.name, true));
 			controller.abort();
 			link.resetSession(spec.deviceId);
 		}, idleMs);
@@ -159,7 +163,8 @@ export function streamFromDevice(spec: Pick<DeviceProviderSpec, "deviceId" | "na
 	};
 
 	const target = splitDeviceModelId(model.id);
-	const send = ({ provider, id }: NonNullable<typeof target>): void => {
+	const send = (to: NonNullable<typeof target>, deadline: number): void => {
+		const { provider, id } = to;
 		touch();
 		const params: PiStreamParams = { provider, id, messages: context.messages, options: pickStreamOptions(options) };
 		link.stream(spec.deviceId, params, { signal: controller.signal, onEvent }).then(
@@ -170,17 +175,24 @@ export function streamFromDevice(spec: Pick<DeviceProviderSpec, "deviceId" | "na
 				if (m.stopReason === "error" || m.stopReason === "aborted") return finish({ type: "error", reason: m.stopReason, error: rewrite(m) });
 				finish({ type: "done", reason: m.stopReason === "pending" ? "stop" : m.stopReason, message: rewrite(m) });
 			},
-			(err: unknown) => fail(peerErrorText(err, spec.name)),
+			(err: unknown) => {
+				// The connection dropped before any of the reply came (B reconnected, a session went stale): ask again.
+				const lost = err instanceof PeerRpcError && TRANSIENT_PEER_CODES.has(err.code);
+				if (finished || builder || !lost || Date.now() >= deadline) return fail(peerErrorText(err, spec.name));
+				if (idle) clearTimeout(idle);
+				waiting = setTimeout(() => sendWhenReady(to, deadline), RESEND_DELAY_MS);
+			},
 		);
 	};
 	const sendWhenReady = (to: NonNullable<typeof target>, deadline: number): void => {
 		const status = link.status(spec.deviceId);
-		if (status === "ready") return send(to);
+		if (status === "ready") return send(to, deadline);
 		if (status === "offline" && Date.now() < deadline) {
+			link.wake?.();
 			waiting = setTimeout(() => sendWhenReady(to, deadline), OFFLINE_POLL_MS);
 			return;
 		}
-		fail(failureText(status === "not_open" ? "deviceModelNotOpen" : "deviceModelOffline", spec.name));
+		fail(status === "not_open" ? failureText("deviceModelNotOpen", spec.name) : failureText("deviceModelOffline", spec.name, true));
 	};
 
 	if (signal?.aborted) fail("Request was aborted", "aborted");

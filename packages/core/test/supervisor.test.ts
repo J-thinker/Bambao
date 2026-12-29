@@ -5,7 +5,7 @@ import type { ChatMessage, ChoicePending } from "@bambao/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AskModel, AskReply, AskStream } from "../src/ask/service.ts";
 import { AskStore } from "../src/ask/store.ts";
-import { Supervisor, type SupervisorView } from "../src/ask/supervisor.ts";
+import { ASK_WATCH_PREFIX, Supervisor, type SupervisorView } from "../src/ask/supervisor.ts";
 
 const call = (name: string, args: Record<string, unknown>): AskReply => ({ stopReason: "toolUse", content: [{ type: "toolCall", id: "c1", name, arguments: args }] });
 
@@ -33,7 +33,9 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-function harness(replies: AskReply[]) {
+const user = (content: string): ChatMessage => ({ role: "user", content, timestamp: 1 }) as unknown as ChatMessage;
+
+function harness(replies: AskReply[], messages: ChatMessage[] = [user("hi")], history: ChatMessage[] = messages) {
 	const { model, prompts } = scripted(replies);
 	const store = new AskStore(() => dir);
 	const view: SupervisorView = { isStreaming: false, queued: false };
@@ -42,7 +44,8 @@ function harness(replies: AskReply[]) {
 	const supervisor = new Supervisor({
 		store,
 		model: () => model,
-		messages: () => [{ role: "user", content: "hi", timestamp: 1 }] as unknown as ChatMessage[],
+		messages: () => messages,
+		history: () => history,
 		view: () => view,
 		instruct: (_id, text) => instruct.apply(null, [text] as never),
 		askMain: async () => "fine",
@@ -61,12 +64,51 @@ describe("Supervisor", () => {
 		const h = harness([call("instruct_main", { text: "run the tests" }), call("finish", { status: "complete", summary: "all green" })]);
 		h.supervisor.start("s", "fix the test");
 		await h.tick();
-		expect(h.instruct).toHaveBeenCalledWith("run the tests");
+		expect(h.instruct).toHaveBeenCalledWith(expect.stringContaining("run the tests"));
 		expect(h.watch()).toMatchObject({ status: "active", rounds: 1 });
 		h.supervisor.settled("s", false);
 		await h.tick();
 		expect(h.watch()).toMatchObject({ status: "complete", note: "all green", thinking: false });
 		expect(h.prompts[1]).toContain("run the tests");
+	});
+
+	it("hands the main agent the goal word for word with the first instruction only", async () => {
+		const h = harness([call("instruct_main", { text: "carry on with step 3" }), call("instruct_main", { text: "now the tests" })]);
+		h.supervisor.start("s", "把剩下的做完");
+		await h.tick();
+		const first = String((h.instruct.mock.calls as unknown as string[][])[0]?.[0]);
+		expect(first).toContain("把剩下的做完");
+		expect(first).toContain("carry on with step 3");
+		expect(h.watch()?.log[0]?.text).toBe("carry on with step 3");
+		expect(h.prompts[0]).toContain("This is your first message");
+		h.supervisor.settled("s", false);
+		await h.tick();
+		expect(h.instruct).toHaveBeenLastCalledWith("now the tests");
+		expect(h.prompts[1]).not.toContain("This is your first message");
+	});
+
+	it("reads the user's words from before a compaction and its own thread with the user", async () => {
+		const history = [user("only change the login page"), user(`${ASK_WATCH_PREFIX}\nearlier order`), user("use plan B")];
+		const h = harness([call("instruct_main", { text: "go" })], [{ role: "compactionSummary", summary: "worked on login", timestamp: 1 } as unknown as ChatMessage], history);
+		h.store.save("s", { turns: [{ id: "t", question: "is plan B safer?", answer: "yes, it keeps sessions", basedOn: 0, basedOnTurns: 0, model: "m", at: 1 }] });
+		h.supervisor.start("s", "do it");
+		await h.tick();
+		const prompt = h.prompts[0] ?? "";
+		expect(prompt).toContain("worked on login");
+		expect(prompt).toContain("is plan B safer?");
+		expect(prompt).toContain("yes, it keeps sessions");
+		expect(/<user_messages>\n([\s\S]*?)\n<\/user_messages>/.exec(prompt)?.[1]).toBe("- only change the login page\n- use plan B");
+	});
+
+	it("keeps the opening request when there are many messages", async () => {
+		const h = harness([call("instruct_main", { text: "go" })], [user("hi")], Array.from({ length: 50 }, (_, i) => user(`msg-${i};`)));
+		h.supervisor.start("s", "goal");
+		await h.tick();
+		const lines = (/<user_messages>\n([\s\S]*?)\n<\/user_messages>/.exec(h.prompts[0] ?? "")?.[1] ?? "").split("\n");
+		expect(lines).toHaveLength(20);
+		expect(lines[0]).toBe("- msg-0;");
+		expect(lines[1]).toBe("- msg-31;");
+		expect(lines.at(-1)).toBe("- msg-49;");
 	});
 
 	it("pauses when the user stops the main agent and waits for resume", async () => {
@@ -164,7 +206,7 @@ describe("Supervisor", () => {
 	it("comes back paused after a restart", () => {
 		const h = harness([]);
 		h.supervisor.start("s", "goal");
-		const restarted = new Supervisor({ store: new AskStore(() => dir), model: () => undefined, messages: () => [], view: () => undefined, instruct: async () => undefined, askMain: async () => "", progress: () => "", answerChoice: async () => false, changed: () => {} });
+		const restarted = new Supervisor({ store: new AskStore(() => dir), model: () => undefined, messages: () => [], history: () => [], view: () => undefined, instruct: async () => undefined, askMain: async () => "", progress: () => "", answerChoice: async () => false, changed: () => {} });
 		restarted.revive("s");
 		expect(new AskStore(() => dir).get("s").watch?.status).toBe("paused");
 	});

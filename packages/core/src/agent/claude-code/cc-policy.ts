@@ -13,7 +13,7 @@ export const CC_AUTOCOMPACT_PCT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
 const EXIT_PLAN_TOOL = "ExitPlanMode";
 
 /** Keys a new process picks up; a running process keeps the values it started with. */
-const NEXT_TURN_KEYS: readonly LaunchPolicyKey[] = ["compactPercent", "mode", "veil", "skills"];
+const NEXT_TURN_KEYS: readonly LaunchPolicyKey[] = ["compactPercent", "mode", "veil", "skills", "toolTimeout"];
 
 /**
  * Sorts changed keys by how Claude Code takes them: auto-compaction is applied to a running process through flag
@@ -35,6 +35,16 @@ export function classifyCcPolicy(changed: readonly LaunchPolicyKey[], running: b
 /** Flag settings for compaction; the same object goes to `options.settings` and to `applyFlagSettings`. */
 export function ccCompactionSettings(policy: LaunchPolicy): { autoCompactEnabled: boolean } {
 	return { autoCompactEnabled: policy.autoCompaction };
+}
+
+/** Claude Code's own default for a Bash command that asks for no timeout. */
+const CC_BASH_DEFAULT_MS = 120_000;
+
+/** Bash limits: the user's value is the most a command may ask for; nothing when unset (2 minutes, at most 10). */
+export function ccToolTimeoutEnv(policy: LaunchPolicy): Record<string, string> {
+	if (!policy.toolTimeoutMinutes) return {};
+	const max = policy.toolTimeoutMinutes * 60_000;
+	return { BASH_MAX_TIMEOUT_MS: String(max), BASH_DEFAULT_TIMEOUT_MS: String(Math.min(CC_BASH_DEFAULT_MS, max)) };
 }
 
 /** The threshold variable; nothing when compaction is off or the threshold is the whole window. */

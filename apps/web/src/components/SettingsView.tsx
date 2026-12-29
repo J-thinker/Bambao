@@ -37,7 +37,7 @@ import { SubagentsView } from "./SubagentsView.tsx";
 import { LogsView } from "./LogsView.tsx";
 import { VeilView } from "./VeilView.tsx";
 import { SkillsView } from "./SkillsView.tsx";
-import { DEFAULT_COMPACT_PERCENT, GOAL_DEFAULT_TURNS, GOAL_MAX_TURNS, MAX_COMPACT_PERCENT, MIN_COMPACT_PERCENT, PERMISSION_MODES, type PermissionMode, THINKING_LEVELS, type ThinkingLevel, type WorktreeOverride, type WorktreeStrategy } from "@bambao/protocol";
+import { DEFAULT_COMPACT_PERCENT, GOAL_DEFAULT_TURNS, GOAL_MAX_TURNS, MAX_COMPACT_PERCENT, MIN_COMPACT_PERCENT, PERMISSION_MODES, type PermissionMode, THINKING_LEVELS, type ThinkingLevel, TOOL_TIMEOUT_MAX_MINUTES, type WorktreeOverride, type WorktreeStrategy } from "@bambao/protocol";
 import { DefaultModelsSettings } from "./DefaultModelsSettings.tsx";
 import { PartialBadge } from "./ParityBadge.tsx";
 import { joinRuntimes, runtimesAt } from "../lib/parity.ts";
@@ -118,6 +118,9 @@ const M = defineMessages({
 		workspaceRoot: "默认根目录",
 		workspaceRootHint: "选择工作区时从这里开始，并可以直接在它下面新建文件夹作为新工作区。留空则使用服务端主目录。",
 		workspaceRootEmpty: "未设置（使用主目录）",
+		toolTimeout: "工具执行最长时间（分钟）",
+		toolTimeoutHint: "单个命令最多运行多久，超时会被中止。留空用各 Agent 自己的默认值。最大 1440（一天）。OpenCode 和 ACP Agent 暂不受此设置影响。",
+		toolTimeoutDefault: "默认",
 		goalTurns: "目标（/goal）默认轮数",
 		goalTurnsHint: "用 /goal 设定目标时，没有写 --turns 的话最多自动跑多少轮（1–1000）。到上限后可点「再给 N 轮」继续。",
 		defaultPermission: "默认权限模式",
@@ -271,6 +274,9 @@ const M = defineMessages({
 		workspaceRoot: "Default root folder",
 		workspaceRootHint: "The workspace picker starts here and you can create new folders under it right from the dialog. Leave empty to use the server's home directory.",
 		workspaceRootEmpty: "Not set (home directory)",
+		toolTimeout: "Tool time limit (minutes)",
+		toolTimeoutHint: "The longest one command may run before it is stopped. Leave empty to keep each agent's own default. Up to 1440 (a day). OpenCode and ACP agents do not follow this yet.",
+		toolTimeoutDefault: "Default",
 		goalTurns: "Default /goal turns",
 		goalTurnsHint: "How many turns a /goal may run on its own when you do not pass a limit (1-1000). At the limit you can give it more turns and carry on.",
 		defaultPermission: "Default permission mode",
@@ -574,6 +580,35 @@ function GoalTurnsRow() {
 				onBlur={commit}
 				onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
 				aria-label={t("goalTurns")}
+				className="w-24 rounded-lg border border-ink-700 bg-ink-900 px-2.5 py-1.5 font-mono text-sm text-ink-100 outline-none focus:border-ember-500"
+			/>
+		</Row>
+	);
+}
+
+/** Longest one tool call may run; empty keeps each agent's own limit. */
+function ToolTimeoutRow() {
+	const t = useT(M);
+	const host = useStore((s) => s.hostSettings);
+	const [text, setText] = useState<string | null>(null);
+	const commit = () => {
+		const n = Math.max(0, Math.min(TOOL_TIMEOUT_MAX_MINUTES, Math.round(Number(text)) || 0));
+		setText(null);
+		if (text !== null && n !== (host?.toolTimeoutMinutes ?? 0)) void updateHostSettings({ toolTimeoutMinutes: n });
+	};
+	return (
+		<Row label={t("toolTimeout")} hint={t("toolTimeoutHint")}>
+			<input
+				type="number"
+				min={1}
+				max={TOOL_TIMEOUT_MAX_MINUTES}
+				disabled={!host}
+				placeholder={t("toolTimeoutDefault")}
+				value={text ?? String(host?.toolTimeoutMinutes || "")}
+				onChange={(e) => setText(e.target.value)}
+				onBlur={commit}
+				onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+				aria-label={t("toolTimeout")}
 				className="w-24 rounded-lg border border-ink-700 bg-ink-900 px-2.5 py-1.5 font-mono text-sm text-ink-100 outline-none focus:border-ember-500"
 			/>
 		</Row>
@@ -1008,6 +1043,7 @@ function ChatSettings() {
 						<DefaultPermissionRow />
 						<DefaultThinkingRow />
 						<GoalTurnsRow />
+						<ToolTimeoutRow />
 					</Section>
 
 					<WorktreeSection />

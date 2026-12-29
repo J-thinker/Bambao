@@ -47,6 +47,8 @@ export interface PiRunnerDeps {
 	/** The model Settings picks for subagents (`provider/id`); wins over the chat's model when the agent names none. */
 	defaultModel?: () => string | undefined;
 	parentThinking: () => Level | undefined;
+	/** May change a child's tool arguments before the call runs (the user's tool time limit). */
+	limitToolCall?: (toolName: string, input: Record<string, unknown>) => void;
 }
 
 /** Provider hiccups a child should survive on its own instead of failing the whole delegation. */
@@ -107,8 +109,11 @@ export function createPiRunner(deps: PiRunnerDeps) {
 		const settingsManager = SettingsManager.create(job.cwd, deps.agentDir);
 		// A child inherits the app's patience: PI's own 3 retries are not enough on a flaky gateway.
 		if (settingsManager.getRetrySettings().maxRetries === 3) settingsManager.applyOverrides({ retry: { maxRetries: 6 } });
+		const limit = deps.limitToolCall;
 		const loader = new DefaultResourceLoader({
 			cwd: job.cwd,
+			// Inline extensions load even with `noExtensions`.
+			...(limit ? { extensionFactories: [(pi) => { pi.on("tool_call", (event) => limit(event.toolName, event.input as Rec)); }] } : {}),
 			agentDir: deps.agentDir,
 			noExtensions: true,
 			noPromptTemplates: true,

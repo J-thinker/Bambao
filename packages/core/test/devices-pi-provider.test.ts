@@ -1,13 +1,13 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Api, type AssistantMessageEvent, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
+import { type Api, type AssistantMessageEvent, isRetryableAssistantError, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { decodeError } from "@bambao/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { PeerRpcError } from "../src/devices/peer-rpc.ts";
 import { createDeviceProvider, type DeviceLink, type DeviceStatus, streamFromDevice, toPiModel } from "../src/devices/pi-provider.ts";
-import type { DeviceModel, PiStreamParams } from "../src/devices/pi-wire.ts";
+import { type DeviceModel, type PiStreamParams, RESEND_DELAY_MS } from "../src/devices/pi-wire.ts";
 import { reply } from "./devices-pi-fakes.ts";
 
 const dm = (over: Partial<DeviceModel> = {}): DeviceModel => ({ provider: "gw", id: "m1", name: "M One", reasoning: true, input: ["text"], contextWindow: 1000, maxTokens: 100, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"], credential: "apiKey", ...over });
@@ -120,13 +120,40 @@ describe("device provider stream", () => {
 		];
 		for (const [peerCode, code] of cases) {
 			const { link, calls } = fakeLink();
-			const s = streamFromDevice(spec, link, piModel(), ctx(), undefined);
+			const s = streamFromDevice(spec, link, piModel(), ctx(), undefined, undefined, 0);
 			const events = collect(s);
 			await tick();
 			calls[0]?.reject(new PeerRpcError(peerCode, `msg ${peerCode}`));
 			const [e] = (await events) as Extract<AssistantMessageEvent, { type: "error" }>[];
 			if (code) expect(codeOf(e?.error.errorMessage)).toBe(code);
 			else expect(e?.error.errorMessage).toBe("msg weird");
+		}
+	});
+
+	it("sends again when the connection drops before any reply", async () => {
+		const { link, calls } = fakeLink();
+		const events = collect(streamFromDevice(spec, link, piModel(), ctx(), undefined));
+		await tick();
+		calls[0]?.reject(new PeerRpcError("device_offline"));
+		await new Promise((r) => setTimeout(r, RESEND_DELAY_MS + 100));
+		expect(calls).toHaveLength(2);
+		calls[1]?.resolve(reply("ok"));
+		expect((await events).at(-1)?.type).toBe("done");
+	});
+
+	it("words a lost connection so PI retries it, and a refusal so it does not", async () => {
+		for (const [peerCode, retried] of [
+			["device_offline", true],
+			["handshake_timeout", true],
+			["not_open", false],
+			["unknown_device", false],
+		] as const) {
+			const { link, calls } = fakeLink();
+			const events = collect(streamFromDevice(spec, link, piModel(), ctx(), undefined, undefined, 0));
+			await tick();
+			calls[0]?.reject(new PeerRpcError(peerCode));
+			const e = (await events).at(-1) as Extract<AssistantMessageEvent, { type: "error" }>;
+			expect(isRetryableAssistantError(e.error), peerCode).toBe(retried);
 		}
 	});
 

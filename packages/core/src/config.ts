@@ -1,4 +1,4 @@
-import { DEFAULT_MODEL_SURFACES, MAX_COMPACT_PERCENT, MIN_COMPACT_PERCENT, type TunnelMode } from "@bambao/protocol";
+import { DEFAULT_MODEL_SURFACES, MAX_COMPACT_PERCENT, MIN_COMPACT_PERCENT, TOOL_TIMEOUT_MAX_MINUTES, type TunnelMode } from "@bambao/protocol";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { resolveDataDir } from "./legacy-migration.ts";
 import { join } from "node:path";
@@ -43,6 +43,8 @@ export interface BambaoConfig {
 	defaultThinking: string;
 	/** Default turn budget of a /goal; 0 means the built-in 30. */
 	goalTurns: number;
+	/** Longest one tool call may run, in minutes; 0 keeps each agent's own limit. */
+	toolTimeoutMinutes: number;
 	/** Context fill, in percent, at which a long conversation is auto-compacted; 0 means the built-in default. */
 	compactPercent: number;
 	/** Auto-compaction for every runtime; absent means not set yet (PI's own settings.json, else on). */
@@ -96,7 +98,12 @@ export function defaultDataDir(): string {
 	return resolveDataDir().dataDir;
 }
 
-const EMPTY: BambaoConfig = { gateways: [], agents: [], plugins: [], disabledPlugins: [], pluginSettings: {}, network: normalizeNetwork(undefined), workspaceRoot: "", defaultAgent: "", defaultPermission: "", defaultThinking: "", goalTurns: 0, compactPercent: 0, defaultContextMode: "", worktreeMode: "", worktreeDefault: true, worktreeStrategy: "", worktreeAutoPull: false, recycleDays: 0, centerGatewayHidden: false, devicesOpen: true, hiddenModels: [], defaultModels: {} };
+/** Whole minutes, at most a day; anything below 1 means unset. */
+function toolTimeoutValue(n: unknown): number {
+	return typeof n === "number" && Number.isFinite(n) && n >= 1 ? Math.min(TOOL_TIMEOUT_MAX_MINUTES, Math.floor(n)) : 0;
+}
+
+const EMPTY: BambaoConfig = { gateways: [], agents: [], plugins: [], disabledPlugins: [], pluginSettings: {}, network: normalizeNetwork(undefined), workspaceRoot: "", defaultAgent: "", defaultPermission: "", defaultThinking: "", goalTurns: 0, toolTimeoutMinutes: 0, compactPercent: 0, defaultContextMode: "", worktreeMode: "", worktreeDefault: true, worktreeStrategy: "", worktreeAutoPull: false, recycleDays: 0, centerGatewayHidden: false, devicesOpen: true, hiddenModels: [], defaultModels: {} };
 
 /** config.json holds API keys, so it is always written owner-only. */
 export class ConfigStore {
@@ -135,6 +142,7 @@ export class ConfigStore {
 				defaultModels: normalizeDefaultModels(raw.defaultModels),
 				hiddenModels: Array.isArray(raw.hiddenModels) ? raw.hiddenModels.filter((k): k is string => typeof k === "string") : [],
 				goalTurns: typeof raw.goalTurns === "number" && raw.goalTurns >= 1 ? Math.floor(raw.goalTurns) : 0,
+				toolTimeoutMinutes: toolTimeoutValue(raw.toolTimeoutMinutes),
 				defaultContextMode: raw.defaultContextMode === "freehand" ? "freehand" : "",
 				// Out-of-range values are dropped rather than clamped: the caller falls back to the default.
 				compactPercent:
@@ -192,6 +200,12 @@ export class ConfigStore {
 	/** 0 (or anything below 1) goes back to the built-in 30. */
 	async setGoalTurns(n: number): Promise<void> {
 		this.config.goalTurns = Number.isFinite(n) && n >= 1 ? Math.floor(n) : 0;
+		await this.persist();
+	}
+
+	/** 0 (or anything below 1) goes back to each agent's own limit. */
+	async setToolTimeoutMinutes(n: number): Promise<void> {
+		this.config.toolTimeoutMinutes = toolTimeoutValue(n);
 		await this.persist();
 	}
 

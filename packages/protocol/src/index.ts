@@ -647,6 +647,8 @@ export interface HostSettings {
 	defaultThinking?: ThinkingLevel | "";
 	/** Turns a /goal may run when the user gives no limit; 30 when unset. Older servers omit it. */
 	goalTurns?: number;
+	/** Longest one tool call may run, in minutes; 0 keeps each agent's own limit. Older servers omit it. */
+	toolTimeoutMinutes?: number;
 	/** Context fill, in percent, at which a long conversation is compacted; unset means the built-in 80. Older servers omit it. */
 	compactPercent?: number;
 	/** Context mode new chats start in: `freehand` or `auto` (the default). Only agents offering FreeHand start in it. Older servers omit it. */
@@ -910,7 +912,7 @@ export type SyncScope = "gateways" | "settings" | "projects" | "sessions";
 export const SYNC_SCOPES: readonly SyncScope[] = ["gateways", "settings", "projects", "sessions"];
 
 /** Settings that are the same on any machine; paths and executables stay where they are. */
-export type SyncSettings = Pick<HostSettings, "autoCompaction" | "defaultAgent" | "defaultPermission" | "defaultThinking" | "goalTurns" | "compactPercent" | "worktreeMode" | "worktreeDefault" | "worktreeStrategy" | "worktreeAutoPull" | "recycleDays">;
+export type SyncSettings = Pick<HostSettings, "autoCompaction" | "defaultAgent" | "defaultPermission" | "defaultThinking" | "goalTurns" | "toolTimeoutMinutes" | "compactPercent" | "worktreeMode" | "worktreeDefault" | "worktreeStrategy" | "worktreeAutoPull" | "recycleDays">;
 
 /** One conversation on its way between platforms. `id` is the id on the platform it came from and is how repeats are recognised. */
 export interface SyncSession {
@@ -1069,6 +1071,8 @@ export interface KnowledgeBaseInfo {
 	description?: string;
 	store: string;
 	embedding: { gatewayId: string; model: string };
+	/** Search drops hits scoring below this; unset keeps every one. */
+	minScore?: number;
 	documentCount: number;
 	chunkCount: number;
 }
@@ -1688,7 +1692,7 @@ export interface GitDiff {
 
 // ---------- Automations plugin ----------
 
-export type AutomationSchedule =
+export type BasicSchedule =
 	/** `startAt` (ISO) is the first run; later runs stay aligned to it. Without it the first run is one step from now. */
 	| { type: "interval"; minutes: number; startAt?: string }
 	/** Calendar steps that have no fixed length in minutes: every `every` months or years (a day past the end of a shorter month lands on its last day). */
@@ -1696,6 +1700,22 @@ export type AutomationSchedule =
 	/** `time` is local "HH:MM"; `days` are weekdays 0 (Sunday) to 6, every day when omitted. */
 	| { type: "daily"; time: string; days?: number[] }
 	| { type: "once"; at: string };
+
+/**
+ * Every `everyMinutes` from `from` to `to` (local "HH:MM", same day), on the `days` (all when omitted) between
+ * `startDate` and `endDate` (local "YYYY-MM-DD", both included). Slots are counted from `from`.
+ */
+export interface WindowSchedule {
+	type: "window";
+	startDate: string;
+	endDate: string;
+	days?: number[];
+	from: string;
+	to: string;
+	everyMinutes: number;
+}
+
+export type AutomationSchedule = BasicSchedule | WindowSchedule;
 
 export interface AutomationTask {
 	id: string;
@@ -1779,7 +1799,7 @@ export interface Flow {
 	nodes: FlowNode[];
 	edges: FlowEdge[];
 	/** Run it automatically on this schedule (same shapes as automations). */
-	schedule?: AutomationSchedule;
+	schedule?: BasicSchedule;
 	/** Text handed to the flow as {{input}} on a scheduled run. */
 	scheduleInput?: string;
 	scheduleEnabled?: boolean;
@@ -2307,11 +2327,12 @@ export interface RpcMethods {
 	"kb.list": { params: Record<string, never>; result: KnowledgeBaseInfo[] };
 	"kb.create": { params: { name: string; description?: string; store?: string; embedding: { gatewayId: string; model: string } }; result: KnowledgeBaseInfo };
 	/** Only allowed while the base has no documents, since vectors from different models are incompatible. */
-	"kb.update": { params: { id: string; name?: string; description?: string; embedding?: { gatewayId: string; model: string } }; result: KnowledgeBaseInfo };
+	"kb.update": { params: { id: string; name?: string; description?: string; minScore?: number; embedding?: { gatewayId: string; model: string } }; result: KnowledgeBaseInfo };
 	"kb.delete": { params: { id: string }; result: null };
 	"kb.documents": { params: { id: string }; result: KnowledgeDocumentInfo[] };
 	"kb.ingest": { params: { id: string; title: string; text: string }; result: KnowledgeDocumentInfo };
 	"kb.removeDocument": { params: { id: string; documentId: string }; result: null };
+	"kb.renameDocument": { params: { id: string; documentId: string; title: string }; result: null };
 	"kb.search": { params: { id: string; query: string; topK?: number }; result: KnowledgeHit[] };
 	"kb.stores": { params: Record<string, never>; result: string[] };
 
@@ -2707,31 +2728,31 @@ export interface PromptMark {
 
 const PROMPT_MARK_CHARS = 280;
 
-function cutPrompt(text: string): string {
+function cutPrompt(text: string, max: number): string {
 	const one = text.replace(/\s+/g, " ").trim();
-	return one.length > PROMPT_MARK_CHARS ? `${one.slice(0, PROMPT_MARK_CHARS)}…` : one;
+	return one.length > max ? `${one.slice(0, max)}…` : one;
 }
 
 /** The timeline entry of a user message; null for turns the host sent by itself (goal continuations). */
-export function promptMark(m: UserMessage, at: number): PromptMark | null {
+export function promptMark(m: UserMessage, at: number, maxChars = PROMPT_MARK_CHARS): PromptMark | null {
 	const raw = typeof m.content === "string" ? m.content : m.content.map((c) => (c.type === "text" ? c.text : "")).join("");
 	const goal = parseGoalDirective(raw);
-	if (goal) return goal.turn <= 1 ? { at, text: cutPrompt(goal.objective), images: 0, files: [], goal: true } : null;
+	if (goal) return goal.turn <= 1 ? { at, text: cutPrompt(goal.objective, maxChars), images: 0, files: [], goal: true } : null;
 	const attached = splitAttachmentNote(raw);
 	const files = attached.files;
 	const { text } = splitReferenceNote(attached.text);
 	// `/skill:name` expands to a <skill> block ahead of the user's words.
 	const skill = /^<skill name="([^"]*)"[^>]*>[\s\S]*?<\/skill>(?:\r?\n){0,2}/.exec(text);
 	const images = typeof m.content === "string" ? 0 : m.content.filter((c) => c.type === "image").length;
-	return { at, text: cutPrompt(skill ? text.slice(skill[0].length) : text), images, files: files.map((f) => f.name), ...(skill ? { skill: skill[1] ?? "" } : {}) };
+	return { at, text: cutPrompt(skill ? text.slice(skill[0].length) : text, maxChars), images, files: files.map((f) => f.name), ...(skill ? { skill: skill[1] ?? "" } : {}) };
 }
 
 /** Every prompt of a conversation, oldest first. */
-export function promptMarks(messages: readonly ChatMessage[], offset = 0): PromptMark[] {
+export function promptMarks(messages: readonly ChatMessage[], offset = 0, maxChars = PROMPT_MARK_CHARS): PromptMark[] {
 	const out: PromptMark[] = [];
 	messages.forEach((m, i) => {
 		if (m.role !== "user") return;
-		const mark = promptMark(m, i + offset);
+		const mark = promptMark(m, i + offset, maxChars);
 		if (mark) out.push(mark);
 	});
 	return out;

@@ -67,7 +67,7 @@ interface Seed {
 }
 
 /** Read-only tools: enough to investigate, nothing that changes the machine. */
-const READ_ONLY = ["read", "grep", "find", "ls", "knowledge_search", "memory_search", "todo_write"];
+const READ_ONLY = ["read", "grep", "find", "ls", "knowledge_search", "knowledge_list", "memory_search", "todo_write"];
 
 const SEEDS: Seed[] = [
 	{

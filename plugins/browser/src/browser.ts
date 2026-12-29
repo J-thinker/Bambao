@@ -765,6 +765,7 @@ export class BrowserCore implements TabHost {
 				this.agentAbort = undefined;
 				this.agent = { busy: false, sessionId, tab: this.activeId ?? undefined };
 				this.lastUse = Date.now();
+				this.showViewed(sessionId);
 				this.changed();
 			}
 		};
@@ -776,8 +777,19 @@ export class BrowserCore implements TabHost {
 	/** The tab each conversation's agent worked on last, so the panel can show that conversation's page when it is opened. */
 	private readonly sessionTab = new Map<string, string>();
 
+	/** The conversation a client opened last: the panel on screen is its panel. */
+	private viewing: string | undefined;
+
+	/** Another conversation's agent is done: put the viewed conversation's page back. */
+	private showViewed(worked: string | undefined): void {
+		if (!worked || !this.viewing || this.viewing === worked) return;
+		const id = this.sessionTab.get(this.viewing);
+		if (id && this.hasTab(id)) this.activate(id);
+	}
+
 	/** Bring forward the page this conversation was using. Does nothing while the agent works or when it has none (the user's tab stays). */
 	focusSession(sessionId: string): boolean {
+		this.viewing = sessionId;
 		const id = this.sessionTab.get(sessionId);
 		if (!id || this.agent.busy || !this.hasTab(id)) return false;
 		if (this.activeId !== id) this.activate(id);

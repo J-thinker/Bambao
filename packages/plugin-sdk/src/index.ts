@@ -430,6 +430,8 @@ export interface PluginContext {
 	gateways(): GatewayConfig[];
 	/** Project folders known to the app, newest first. */
 	workspaces(): Promise<WorkspaceRef[]>;
+	/** Every folder the app knows: projects and their additional folders, chat folders, the host's own. Check client-supplied paths against these. */
+	folders(): Promise<string[]>;
 	/** Run the agent to completion without a user present, in a new saved session. Server host only. */
 	runAgent(options: AgentRunOptions): Promise<AgentRunResult>;
 	/** Start a saved session the user can open and talk to, like "new chat". Server host only. */

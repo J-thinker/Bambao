@@ -19,6 +19,7 @@ import {
 import { parsePiModels, toProviderConfig } from "@bambao/gateway";
 import { AppError, encodeError, type ModelInfo, type SubscriptionAccount, type ThinkingLevel, type UsageStats } from "@bambao/protocol";
 import { createPiRunner, SUBAGENT_TOOL, type SubagentRuntime } from "@bambao/subagents";
+import { limitShellTimeout, SHELL_TOOLS } from "./shell-watchdog.ts";
 import { Harness } from "./harness/extension.ts";
 import type { ToolScene } from "./harness/tool-groups.ts";
 import { oversizedImageGuard, skipPiImageAutoResize } from "../../images.ts";
@@ -499,6 +500,10 @@ export class PiRuntime implements AgentRuntime {
 			parentThinking: () => {
 				const s = parent();
 				return s instanceof PiRuntimeSession ? s.inherited().thinking : undefined;
+			},
+			limitToolCall: (toolName, input) => {
+				const minutes = this.runtime.config.get().toolTimeoutMinutes;
+				if (minutes && SHELL_TOOLS.has(toolName)) limitShellTimeout(input, minutes * 60);
 			},
 		});
 	}

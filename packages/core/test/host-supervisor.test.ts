@@ -154,6 +154,24 @@ describe.each(CASES)("supervision on $kind", ({ kind, llm, gateway, call }) => {
 			expect(said).toContain("12/12 passed");
 		});
 
+		it("takes over a chat knowing what was said, and passes the goal on as written", async (ctx) => {
+			if (!available) ctx.skip();
+			let first = "";
+			main = (seen) => ({ text: seen.includes("finish the rest") ? "rest is done" : "did part one, part two is open" });
+			side = (seen) => {
+				if (seen.includes("rest is done")) return { tool: "finish", input: { status: "complete", summary: "done" } };
+				first = seen;
+				return { tool: "instruct_main", input: { text: "part two is open, take it up" } };
+			};
+			const id = await newChat();
+			await host.call("chat.prompt", { sessionId: id, text: "do both parts, never touch the config" });
+			await host.call("ask.watch", { sessionId: id, goal: "finish the rest" });
+			const watch = await watchUntil(id, (w) => w.status !== "active");
+			expect(watch.log.map((e) => e.kind)).toEqual(["instruct", "complete"]);
+			expect(first).toContain("- do both parts, never touch the config");
+			expect(first).toContain("did part one, part two is open");
+		});
+
 		it("answers a question the main agent asks on the way", async (ctx) => {
 			if (!available) ctx.skip();
 			main = (seen) => (seen.includes("Which format?") ? { text: "exported" } : { tool: CHOICE_TOOL, input: QUESTION });

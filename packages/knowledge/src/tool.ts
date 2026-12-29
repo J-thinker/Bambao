@@ -2,7 +2,10 @@ import { Type } from "typebox";
 import type { PluginContext } from "@bambao/plugin-sdk";
 import type { KnowledgeService } from "./service.ts";
 
-/** Exposes knowledge bases to the agent as a `knowledge_search` tool, and lists the populated ones in the system prompt. */
+/** How many titles one `knowledge_list` call returns. */
+const LIST_PAGE = 200;
+
+/** Exposes knowledge bases to the agent as `knowledge_search` and `knowledge_list`, and lists the populated ones in the system prompt. */
 export function registerKnowledge(ctx: PluginContext, service: KnowledgeService): void {
 	ctx.tools.register({
 		name: "knowledge_search",
@@ -29,6 +32,33 @@ export function registerKnowledge(ctx: PluginContext, service: KnowledgeService)
 				? hits.map((h, i) => `[${i + 1}] ${h.base} / ${h.title} (score ${h.score.toFixed(3)})\n${h.text}`).join("\n\n---\n\n")
 				: "No relevant passages found.";
 			return { content: [{ type: "text", text }], details: { hits } };
+		},
+	});
+
+	ctx.tools.register({
+		name: "knowledge_list",
+		label: "知识库文档列表",
+		description:
+			"List the documents in the user's knowledge bases (titles, chunk counts, dates). Use to answer whether something is in there or which files cover a topic; use knowledge_search for what they say.",
+		promptSnippet: "knowledge_list: list the documents in the user's knowledge bases",
+		parameters: Type.Object({
+			knowledgeBaseId: Type.Optional(Type.String({ description: "Restrict to one knowledge base id; omit to list all" })),
+			match: Type.Optional(Type.String({ description: "Only titles containing this text" })),
+			offset: Type.Optional(Type.Integer({ minimum: 0, description: "Skip this many documents, for the next page" })),
+		}),
+		async execute(_toolCallId, params) {
+			const match = params.match?.trim().toLowerCase() ?? "";
+			const all = service
+				.list()
+				.filter((b) => !params.knowledgeBaseId || b.id === params.knowledgeBaseId)
+				.flatMap((b) => service.documents(b.id).map((d) => ({ base: b.name, title: d.title.startsWith("i18n:") ? "(untitled)" : d.title, chunks: d.chunks, addedAt: d.addedAt })))
+				.filter((d) => d.title.toLowerCase().includes(match));
+			const offset = params.offset ?? 0;
+			const page = all.slice(offset, offset + LIST_PAGE);
+			const lines = page.map((d) => `- ${d.base} / ${d.title} (${d.chunks} chunks, added ${d.addedAt.slice(0, 10)})`);
+			const rest = all.length - offset - page.length;
+			const text = page.length ? [`${all.length} documents`, ...lines, ...(rest > 0 ? [`${rest} more: call again with offset ${offset + page.length}`] : [])].join("\n") : "No documents found.";
+			return { content: [{ type: "text", text }], details: { total: all.length } };
 		},
 	});
 

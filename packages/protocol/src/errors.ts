@@ -131,6 +131,7 @@ export const ERROR_PARAMS = {
 	kbModelEmpty: [],
 	kbDocumentTooLarge: ["max"],
 	kbDocumentEmpty: [],
+	kbDocumentDuplicate: ["title"],
 	kbStoreMissing: ["store"],
 	kbStoreUnknown: ["store"],
 	embeddingGatewayMissing: ["id"],

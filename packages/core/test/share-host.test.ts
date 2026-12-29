@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Caller } from "@bambao/protocol";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import folder from "../../../plugins/folder/src/index.ts";
 import { BambaoHost } from "../src/host.ts";
 
 const AGENT_DIR_ENV = "PI_CODING_AGENT_DIR";
@@ -29,6 +30,7 @@ describe("a share guest through the host", () => {
 		host = await BambaoHost.create({
 			dataDir: join(root, "data"),
 			cwd: proj,
+			builtinPlugins: [folder],
 			listener: { event: () => {}, uiRequest: () => {}, uiResolved: () => {}, sessionsChanged: () => {}, gatewaysChanged: () => {}, pluginsChanged: () => {}, pluginNotify: () => {} },
 		});
 	}, 60_000);
@@ -68,6 +70,15 @@ describe("a share guest through the host", () => {
 		await expect(host.call("chat.abort", { sessionId: mine }, guest)).rejects.toMatchObject({ code: "shareForbidden" });
 		await expect(host.call("settings.set", {} as never, guest)).rejects.toMatchObject({ code: "shareForbidden" });
 		await expect(host.call("message.fork", { sessionId: mine } as never, guest)).rejects.toMatchObject({ code: "shareForbidden" });
+	});
+
+	it("keeps the file manager to folders the app knows, and closed to guests", async () => {
+		const { guest } = await guestFor("operate");
+		const list = (cwd: string, caller?: Caller) => host.call("plugin.call", { plugin: "folder", method: "list", params: { cwd } }, caller);
+		await expect(list(proj)).resolves.toMatchObject({ truncated: false });
+		await expect(list(other)).resolves.toMatchObject({ truncated: false });
+		await expect(list(root)).rejects.toThrow("只能浏览");
+		await expect(list(proj, guest)).rejects.toMatchObject({ code: "shareForbidden" });
 	});
 
 	it("lets a chat guest start a chat in the workspace, owned by nobody and capped at its ceiling", async () => {

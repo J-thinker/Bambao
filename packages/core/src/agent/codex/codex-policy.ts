@@ -24,6 +24,18 @@ export interface CodexPolicyKeys {
 
 const tomlString = (s: string): TomlValue => JSON.stringify(s);
 
+/** Codex's own limit for one MCP tool call in current builds. */
+const CODEX_MCP_TIMEOUT_SEC = 300;
+
+/**
+ * `tool_timeout_sec` for Bambao's own MCP servers. It only ever raises: those tools include waiting for the user and
+ * running subagents, which a short command limit must not cut off.
+ */
+export function mcpTimeoutLines(policy: LaunchPolicy | undefined): string[] {
+	if (!policy?.toolTimeoutMinutes) return [];
+	return [`tool_timeout_sec = ${Math.max(CODEX_MCP_TIMEOUT_SEC, policy.toolTimeoutMinutes * 60)}`];
+}
+
 /** `model_auto_compact_token_limit`: a percent of the window, or far above it when compaction is off; unknown when the window is. */
 export function compactTokenLimit(autoCompaction: boolean, compactPercent: number, window: number | undefined): number | undefined {
 	const known = window !== undefined && window > 0;

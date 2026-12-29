@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { AutomationSchedule } from "@bambao/protocol";
+import type { BasicSchedule } from "@bambao/protocol";
 import { defineMessages, useT } from "../lib/i18n.ts";
 import { Input, Select } from "./ui.tsx";
 
@@ -9,7 +9,7 @@ const M = defineMessages({
 });
 
 type Unit = "minute" | "hour" | "day" | "month" | "year";
-type Stepped = Extract<AutomationSchedule, { type: "interval" | "calendar" }>;
+type Stepped = Extract<BasicSchedule, { type: "interval" | "calendar" }>;
 
 const MINUTES: Record<"minute" | "hour" | "day", number> = { minute: 1, hour: 60, day: 1440 };
 /** Same bounds as the schedulers: minutes cap at a week, months at 120, years at 10. */

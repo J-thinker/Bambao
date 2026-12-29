@@ -17,7 +17,7 @@ const SEEN_EPH_MS = E2E_SKEW_S * 1000;
 const UNDELIVERABLE_GRACE_MS = 2_000;
 
 export interface DeviceHubOptions {
-	credentials: () => Promise<LinkCredentials | undefined>;
+	credentials: (fresh?: boolean) => Promise<LinkCredentials | undefined>;
 	signedIn: () => Promise<boolean>;
 	/** The user's "open to my other devices" switch. */
 	isOpen: () => boolean;
@@ -132,8 +132,8 @@ export class DeviceHub {
 	constructor(opts: DeviceHubOptions) {
 		this.opts = opts;
 		this.link = new DeviceLinkClient({
-			credentials: async () => {
-				const c = await opts.credentials();
+			credentials: async (fresh) => {
+				const c = await opts.credentials(fresh);
 				this.creds = c;
 				return c;
 			},
@@ -222,7 +222,18 @@ export class DeviceHub {
 
 	/** Drops the E2E session with that device (it stopped answering); the next request handshakes again. */
 	resetSession(id: string): void {
+		// Tell the peer too: what it still sends under the old session would otherwise make us reset the new one.
+		const creds = this.creds;
+		const self = this.link.self;
+		if (creds && self && this.peers.get(id)?.session) this.sendRst(id, creds.key, self);
 		this.dropPeer(id);
+		// The quiet one may as well be our own link.
+		this.link.wake();
+	}
+
+	/** A request is waiting for the link: do not sit out the reconnect backoff. */
+	wake(): void {
+		this.link.wake();
 	}
 
 	/** At most one change per SERVING_CHANGE_MS for the serving register: the first at once, the rest folded into one after. */

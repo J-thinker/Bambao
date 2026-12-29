@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "node:http";
 import { createPublicKey, verify } from "node:crypto";
 import { CenterService } from "../src/center.ts";
@@ -217,6 +217,61 @@ describe("CenterService", () => {
 		expect(g?.alternates?.["anthropic-messages"]).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/ai\/api$/);
 		center.dispose();
 		upstream.close();
+	});
+
+	// A signed gateway in front of a local origin, signed in. `down` makes every Center call from then on fail or hang.
+	async function signedIn() {
+		const seen: Record<string, string | string[] | undefined>[] = [];
+		const upstream = createServer((req, res) => {
+			seen.push(req.headers);
+			res.end("{}");
+		});
+		await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+		const origin = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`;
+		const state = { down: false };
+		const s = await setup((url, init) => {
+			if (state.down) return "down";
+			if (url.pathname === "/api/v1/auth/token") return { body: { accessToken: "at", expiresIn: 900, refreshToken: "rt", gatewayKey: "bb-k", user: { id: "u1" } } };
+			if (url.pathname === "/api/v1/gateway/handshake") return { body: { ticket: "tk", signKey: Buffer.from("k").toString("base64url"), expiresIn: 3600 } };
+			if (url.pathname === "/api/v1/gateway/config") return { body: { ...gatewayConfig, baseUrl: `${origin}/ai/api`, handshake: {} } };
+			return base(url, init);
+		});
+		await s.center.loginStart();
+		await s.center.loginPoll();
+		const address = () => s.config.gateways().find((x) => x.id === "bambao")?.baseUrl as string;
+		return { ...s, seen, state, upstream, address };
+	}
+
+	it("keeps signing with a ticket that has not expired while the Center cannot renew it", async () => {
+		const { center, seen, state, upstream, address } = await signedIn();
+		await fetch(`${address()}/v1/models`);
+		state.down = true;
+		// Past the renewal time (50 minutes), before the ticket's own end (60 minutes).
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 55 * 60_000 });
+		try {
+			expect((await fetch(`${address()}/v1/models`)).status).toBe(200);
+			expect(seen.at(-1)?.["x-bambao-ticket"]).toBe("tk");
+		} finally {
+			vi.useRealTimers();
+			center.dispose();
+			upstream.close();
+		}
+	});
+
+	it("points the saved gateway at this run's proxy without waiting for a Center that does not answer", async () => {
+		const { center, config, dataDir, upstream, address } = await signedIn();
+		const lastRun = address();
+		center.dispose();
+		const hang = (() => new Promise<Response>(() => {})) as typeof fetch;
+		const next = new CenterService({ dataDir, config, version: "1.2.3", gatewayChanged: () => {}, baseUrl: "https://center.test", fetchImpl: hang });
+		void next.syncGateway();
+		try {
+			await vi.waitFor(() => expect(address()).not.toBe(lastRun));
+			expect(address()).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/ai\/api$/);
+		} finally {
+			next.dispose();
+			upstream.close();
+		}
 	});
 
 	it("registers a device key at sign-in and signs the handshake with it, with no shared secret", async () => {

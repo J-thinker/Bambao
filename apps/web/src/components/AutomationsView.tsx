@@ -8,6 +8,7 @@ import { usePrefs } from "../lib/prefs.ts";
 import { onPluginChange, openSession, pluginActive, pluginCall, toast, useStore } from "../lib/store.ts";
 import { LocationField } from "./FlowLocation.tsx";
 import { IntervalField, toLocalInput } from "./IntervalField.tsx";
+import { DayToggles, newWindow, WindowFields, windowEnded } from "./WindowSchedule.tsx";
 import { Badge, Button, Dialog, Empty, Field, Input, PageHeader, Select, Textarea } from "./ui.tsx";
 
 const M = defineMessages({
@@ -28,6 +29,10 @@ const M = defineMessages({
 		daily: "每天固定时间",
 		once: "仅一次",
 		interval: "固定间隔",
+		window: "时段内重复",
+		ended: "已结束",
+		overdue: "{when}（已过期）",
+		lastBoth: "{ago}（{exact}）",
 		time: "时间",
 		days: "重复",
 		everyDay: "每天",
@@ -63,7 +68,7 @@ const M = defineMessages({
 		success: "成功",
 		error: "失败",
 		skipped: "已跳过",
-		offline: "仅在应用运行期间执行。应用关闭时错过的任务，每日/单次任务会在下次启动时补跑（一天内），固定间隔与按月、按年的任务会直接跳过。",
+		offline: "仅在应用运行期间执行。应用关闭时错过的任务，每日/单次任务会在下次启动时补跑（一天内），固定间隔、按月、按年与时段内重复的任务会直接跳过。",
 		unattended: "无人值守：任何超出所选权限的操作都会被直接拒绝，不会弹出确认。",
 		needFields: "请填写名称、内容并选择工作区",
 		runKind: "运行内容",
@@ -96,6 +101,10 @@ const M = defineMessages({
 		daily: "Daily at a set time",
 		once: "Once",
 		interval: "Fixed interval",
+		window: "Repeat in a window",
+		ended: "Ended",
+		overdue: "{when} (overdue)",
+		lastBoth: "{ago} ({exact})",
 		time: "Time",
 		days: "Repeat",
 		everyDay: "Every day",
@@ -131,7 +140,7 @@ const M = defineMessages({
 		success: "Done",
 		error: "Failed",
 		skipped: "Skipped",
-		offline: "Runs only while the app is open. A daily or one-off task missed while closed runs once on the next start (within a day); interval, monthly and yearly tasks are simply skipped.",
+		offline: "Runs only while the app is open. A daily or one-off task missed while closed runs once on the next start (within a day); interval, monthly, yearly and windowed tasks are simply skipped.",
 		unattended: "Unattended: anything beyond the chosen access is refused outright, never asked about.",
 		needFields: "Fill in the name and task, and choose a workspace",
 		runKind: "What to run",
@@ -150,7 +159,7 @@ const M = defineMessages({
 });
 
 type Row = AutomationTask & { scheduleText: string };
-type Kind = "interval" | "daily" | "once";
+type Kind = "interval" | "daily" | "once" | "window";
 
 const blank = (workspaceId: string): AutomationInput => ({ name: "", prompt: "", workspaceId, schedule: { type: "daily", time: "09:00" }, access: "readonly", enabled: true });
 
@@ -174,7 +183,7 @@ function TaskDialog({ initial, onClose, onSaved }: { initial: (AutomationInput &
 	const setKind = (kind: Kind) =>
 		set({
 			schedule:
-				kind === "interval" ? { type: "interval", minutes: 60 } : kind === "daily" ? { type: "daily", time: "09:00" } : { type: "once", at: new Date(Date.now() + 3_600_000).toISOString() },
+				kind === "interval" ? { type: "interval", minutes: 60 } : kind === "daily" ? { type: "daily", time: "09:00" } : kind === "window" ? newWindow() : { type: "once", at: new Date(Date.now() + 3_600_000).toISOString() },
 		});
 
 	const save = async () => {
@@ -253,32 +262,14 @@ function TaskDialog({ initial, onClose, onSaved }: { initial: (AutomationInput &
 							<option value="daily">{t("daily")}</option>
 							<option value="interval">{t("interval")}</option>
 							<option value="once">{t("once")}</option>
+							<option value="window">{t("window")}</option>
 						</Select>
 						{(sch.type === "interval" || sch.type === "calendar") && <IntervalField value={sch} onChange={(s) => set({ schedule: s })} />}
 						{sch.type === "daily" && <Input type="time" value={sch.time} onChange={(e) => set({ schedule: { ...sch, time: e.target.value } })} className="w-32" aria-label={t("time")} />}
 						{sch.type === "once" && <Input type="datetime-local" value={toLocalInput(sch.at)} onChange={(e) => e.target.value && set({ schedule: { type: "once", at: new Date(e.target.value).toISOString() } })} aria-label={t("at")} />}
 					</div>
-					{sch.type === "daily" && (
-						<div className="flex flex-wrap items-center gap-1.5">
-							{dayNames.map((name, d) => {
-								const on = !sch.days?.length || sch.days.includes(d);
-								return (
-									<button
-										key={d}
-										type="button"
-										onClick={() => {
-											const current = sch.days?.length ? sch.days : [0, 1, 2, 3, 4, 5, 6];
-											const next = current.includes(d) ? current.filter((x) => x !== d) : [...current, d];
-											set({ schedule: { type: "daily", time: sch.time, ...(next.length && next.length < 7 ? { days: next.sort() } : {}) } });
-										}}
-										className={clsx("size-8 rounded-lg border text-xs transition-colors", on ? "border-ember-500/60 bg-ember-500/10 text-ember-200" : "border-ink-700 text-ink-500 hover:border-ink-500")}
-									>
-										{name}
-									</button>
-								);
-							})}
-						</div>
-					)}
+					{sch.type === "daily" && <DayToggles days={sch.days} names={dayNames} onChange={(days) => set({ schedule: { type: "daily", time: sch.time, ...(days ? { days } : {}) } })} />}
+					{sch.type === "window" && <WindowFields value={sch} dayNames={dayNames} onChange={(s) => set({ schedule: s })} />}
 				</div>
 
 				{!asFlow && (
@@ -386,6 +377,10 @@ export function AutomationsView() {
 
 	const running = new Set((data?.runs ?? []).filter((r) => r.status === "running").map((r) => r.taskId));
 	const when = (iso?: string) => (iso ? relativeTime(iso, lang) : "");
+	const exact = (iso: string) => new Date(iso).toLocaleString(lang === "zh" ? "zh-CN" : "en", { year: "numeric", month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit" });
+	// The next run is a date to plan around; a minute of grace covers the scheduler's tick.
+	const upcoming = (iso: string) => (Date.parse(iso) < Date.now() - 60_000 ? t("overdue", { when: exact(iso) }) : exact(iso));
+	const past = (iso: string) => (Date.now() - Date.parse(iso) < 30 * 86_400_000 ? t("lastBoth", { ago: relativeTime(iso, lang), exact: exact(iso) }) : exact(iso));
 	const wsName = (id: string) => workspaces.find((w) => w.id === id)?.name ?? "?";
 	const [flowNames, setFlowNames] = useState<Record<string, string>>({});
 	const flowsOn = pluginActive(useStore((st) => st.plugins), "flows");
@@ -423,7 +418,7 @@ export function AutomationsView() {
 										<div className="flex flex-wrap items-center gap-2">
 											<span className="font-medium text-ink-100">{task.name}</span>
 											<Badge tone={task.access === "full" ? "rose" : task.access === "edits" ? "ember" : "muted"}>{t(task.access)}</Badge>
-											{!task.enabled && <Badge>{t("paused")}</Badge>}
+											{!task.enabled && <Badge>{t(windowEnded(task.schedule) ? "ended" : "paused")}</Badge>}
 											<span className="flex-1" />
 											{busy ? (
 												<Button variant="outline" onClick={() => void call("cancel", { id: task.id })}>
@@ -450,8 +445,8 @@ export function AutomationsView() {
 												<Clock className="size-3.5" /> {task.scheduleText}
 											</span>
 											<span>{task.flowId && !task.workspaceId ? t("personalSpace") : wsName(task.workspaceId)}</span>
-											{task.enabled && task.nextRunAt && <span>{t("next", { when: when(task.nextRunAt) })}</span>}
-											<span>{task.lastRunAt ? t("last", { when: when(task.lastRunAt) }) : t("never")}</span>
+											{task.enabled && task.nextRunAt && <span>{t("next", { when: upcoming(task.nextRunAt) })}</span>}
+											<span>{task.lastRunAt ? t("last", { when: past(task.lastRunAt) }) : t("never")}</span>
 										</div>
 									</li>
 								);

@@ -1,6 +1,7 @@
 import clsx from "clsx";
-import { confirmDialog } from "../lib/dialogs.ts";
-import { BookOpen, FileText, Plus, RefreshCw, Search, Settings2, Trash2, Upload } from "lucide-react";
+import { confirmDialog, promptDialog } from "../lib/dialogs.ts";
+import { documentText } from "../lib/document-text.ts";
+import { BookOpen, FileText, Pencil, Plus, RefreshCw, Search, Settings2, Trash2, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { GatewayConfig, KnowledgeBaseInfo, KnowledgeDocumentInfo, KnowledgeHit } from "@bambao/protocol";
 import { localizeError } from "../lib/errors.ts";
@@ -29,10 +30,13 @@ const M = defineMessages({
 		embeddingModelHint: "需选择向量模型（如 text-embedding-3-small），而非对话模型",
 		fetchModels: "从网关获取模型列表",
 		fetched: "获取到 {n} 个模型",
-		embeddingSettings: "向量模型设置",
+		settings: "知识库设置",
+		minScore: "相似度阈值",
+		minScoreHint: "低于这个分数的片段不返回。分数高低因向量模型而异，先用下面的检索测试看看。留空表示不过滤。",
+		minScoreOff: "不过滤",
 		embeddingLocked: "已有文档，向量模型已锁定。如需更换，请先删除全部文档。",
 		save: "保存",
-		saved: "已保存向量模型设置",
+		saved: "已保存知识库设置",
 		vectorStore: "向量存储",
 		vectorStoreHint: "插件可注册更多存储后端",
 		cancel: "取消",
@@ -42,9 +46,17 @@ const M = defineMessages({
 		unsupported: "暂不支持的文件类型：{name}",
 		tooLarge: "文件过大：{name}",
 		confirmDelete: "删除知识库「{name}」及其全部向量数据？",
-		dropHint: "拖拽文本文件到这里，或",
+		dropHint: "拖拽文件到这里，或",
 		pickFiles: "选择文件",
-		supported: "支持 Markdown、纯文本与常见代码文件，单文件 ≤ 5MB",
+		supported: "支持 PDF、Word（docx）、Markdown、纯文本与常见代码文件。PDF / Word ≤ 20MB，其余 ≤ 5MB",
+		convertFirst: "{name}：暂不支持这种格式，请先另存为 docx 或 PDF",
+		unreadable: "无法读取 {name}",
+		noText: "{name} 里没有可提取的文字（可能是扫描件）",
+		sameTitle: "已经有一篇叫「{title}」的文档，仍要入库吗？",
+		selectAll: "全选",
+		deleteSelected: "删除所选（{n}）",
+		confirmDeleteDocs: "删除选中的 {n} 篇文档？",
+		renameDoc: "重命名文档",
 		pasteText: "粘贴文本入库",
 		pasteTitle: "标题",
 		pasteBody: "正文…",
@@ -77,10 +89,13 @@ const M = defineMessages({
 		embeddingModelHint: "Pick an embedding model (e.g. text-embedding-3-small), not a chat model",
 		fetchModels: "Fetch models from gateway",
 		fetched: "Found {n} models",
-		embeddingSettings: "Embedding settings",
+		settings: "Knowledge base settings",
+		minScore: "Score threshold",
+		minScoreHint: "Passages scoring below this are not returned. Scores differ between embedding models, so check the search test first. Leave empty to keep everything.",
+		minScoreOff: "Off",
 		embeddingLocked: "This base already has documents, so its embedding model is locked. Delete all documents to change it.",
 		save: "Save",
-		saved: "Embedding settings saved",
+		saved: "Settings saved",
 		vectorStore: "Vector store",
 		vectorStoreHint: "Plugins can register more storage backends",
 		cancel: "Cancel",
@@ -90,9 +105,17 @@ const M = defineMessages({
 		unsupported: "Unsupported file type: {name}",
 		tooLarge: "File too large: {name}",
 		confirmDelete: "Delete knowledge base \"{name}\" and all its vectors?",
-		dropHint: "Drop text files here, or",
+		dropHint: "Drop files here, or",
 		pickFiles: "Choose files",
-		supported: "Markdown, plain text and common code files, up to 5MB each",
+		supported: "PDF, Word (docx), Markdown, plain text and common code files. PDF / Word up to 20MB, others up to 5MB",
+		convertFirst: "{name}: this format is not supported, save it as docx or PDF first",
+		unreadable: "Could not read {name}",
+		noText: "No text found in {name} (it may be a scan)",
+		sameTitle: "A document called \"{title}\" already exists. Add this one anyway?",
+		selectAll: "Select all",
+		deleteSelected: "Delete selected ({n})",
+		confirmDeleteDocs: "Delete the {n} selected documents?",
+		renameDoc: "Rename document",
 		pasteText: "Paste text",
 		pasteTitle: "Title",
 		pasteBody: "Content…",
@@ -110,6 +133,10 @@ const M = defineMessages({
 
 const TEXT_EXT = /\.(md|markdown|txt|rst|json|ya?ml|toml|csv|html?|xml|js|jsx|ts|tsx|py|go|rs|java|kt|c|cc|cpp|h|hpp|cs|rb|php|sh|ps1|sql|ini|cfg|log)$/i;
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
+/** PDF and docx carry fonts and pictures: much larger than the text taken from them. */
+const DOCUMENT_EXT = /\.(pdf|docx)$/i;
+const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
+const OLD_OFFICE_EXT = /\.(doc|xls|xlsx|ppt|pptx|wps)$/i;
 
 export function KnowledgeView() {
 	const t = useT(M);
@@ -301,6 +328,7 @@ function EmbeddingDialog({ base, locked, onClose, onSaved }: { base: KnowledgeBa
 	const t = useT(M);
 	const [gateways, setGateways] = useState<GatewayConfig[]>([]);
 	const [value, setValue] = useState(base.embedding);
+	const [minScore, setMinScore] = useState(base.minScore ? String(base.minScore) : "");
 
 	useEffect(() => {
 		void call((c) => c.rpc("gateway.list", {})).then((list) => setGateways((list ?? []).filter((g) => g.format !== "anthropic-messages")));
@@ -308,7 +336,8 @@ function EmbeddingDialog({ base, locked, onClose, onSaved }: { base: KnowledgeBa
 
 	const save = async (e: React.FormEvent) => {
 		e.preventDefault();
-		const info = await call((c) => c.rpc("kb.update", { id: base.id, embedding: { gatewayId: value.gatewayId, model: value.model.trim() } }));
+		const embedding = locked ? undefined : { gatewayId: value.gatewayId, model: value.model.trim() };
+		const info = await call((c) => c.rpc("kb.update", { id: base.id, minScore: Number(minScore) || 0, ...(embedding ? { embedding } : {}) }));
 		if (info) {
 			toast(t("saved"));
 			await onSaved();
@@ -316,13 +345,16 @@ function EmbeddingDialog({ base, locked, onClose, onSaved }: { base: KnowledgeBa
 	};
 
 	return (
-		<Dialog title={t("embeddingSettings")} onClose={onClose}>
+		<Dialog title={t("settings")} onClose={onClose}>
 			<form onSubmit={save} className="space-y-4">
 				{locked && <p className="rounded-lg border border-ink-700 bg-ink-850 px-3 py-2 text-xs text-ink-300">{t("embeddingLocked")}</p>}
 				<EmbeddingFields gateways={gateways} value={value} onChange={setValue} disabled={locked} />
+				<Field label={t("minScore")} hint={t("minScoreHint")}>
+					<Input type="number" min={0} max={1} step={0.05} value={minScore} onChange={(e) => setMinScore(e.target.value)} placeholder={t("minScoreOff")} />
+				</Field>
 				<div className="flex justify-end gap-2">
 					<Button onClick={onClose}>{t("cancel")}</Button>
-					<Button type="submit" variant="primary" disabled={locked || !value.gatewayId || !value.model.trim()}>
+					<Button type="submit" variant="primary" disabled={!locked && (!value.gatewayId || !value.model.trim())}>
 						{t("save")}
 					</Button>
 				</div>
@@ -339,17 +371,22 @@ function BaseDetail({ base, onChanged }: { base: KnowledgeBaseInfo; onChanged: (
 	const [query, setQuery] = useState("");
 	const [hits, setHits] = useState<KnowledgeHit[] | null>(null);
 	const [configuring, setConfiguring] = useState(false);
+	const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
 	const fileInput = useRef<HTMLInputElement>(null);
 
 	const loadDocs = async () => {
 		const list = await call((c) => c.rpc("kb.documents", { id: base.id }));
-		if (list) setDocs(list);
+		if (list) {
+			setDocs(list);
+			setPicked((old) => new Set(list.filter((d) => old.has(d.id)).map((d) => d.id)));
+		}
 	};
 	useEffect(() => {
 		void loadDocs();
 	}, [base.id]);
 
 	const ingest = async (title: string, text: string) => {
+		if (title !== t("pastedDefault") && docs.some((d) => d.title === title) && !(await confirmDialog(t("sameTitle", { title })))) return false;
 		setBusy(t("embedding", { title }));
 		const doc = await call((c) => c.rpc("kb.ingest", { id: base.id, title, text }));
 		setBusy(null);
@@ -362,15 +399,28 @@ function BaseDetail({ base, onChanged }: { base: KnowledgeBaseInfo; onChanged: (
 
 	const onFiles = async (files: FileList | null) => {
 		for (const file of Array.from(files ?? [])) {
-			if (!TEXT_EXT.test(file.name)) {
-				toast(t("unsupported", { name: file.name }), "warning");
+			const isDocument = DOCUMENT_EXT.test(file.name);
+			if (!isDocument && !TEXT_EXT.test(file.name)) {
+				toast(t(OLD_OFFICE_EXT.test(file.name) ? "convertFirst" : "unsupported", { name: file.name }), "warning");
 				continue;
 			}
-			if (file.size > MAX_FILE_BYTES) {
+			if (file.size > (isDocument ? MAX_DOCUMENT_BYTES : MAX_FILE_BYTES)) {
 				toast(t("tooLarge", { name: file.name }), "warning");
 				continue;
 			}
-			await ingest(file.name, await file.text());
+			let text: string;
+			try {
+				text = await documentText(file);
+			} catch (err) {
+				console.warn("knowledge: could not read file", err);
+				toast(t("unreadable", { name: file.name }), "warning");
+				continue;
+			}
+			if (isDocument && !text) {
+				toast(t("noText", { name: file.name }), "warning");
+				continue;
+			}
+			await ingest(file.name, text);
 		}
 	};
 
@@ -380,6 +430,25 @@ function BaseDetail({ base, onChanged }: { base: KnowledgeBaseInfo; onChanged: (
 		const result = await call((c) => c.rpc("kb.search", { id: base.id, query, topK: 6 }));
 		if (result) setHits(result);
 	};
+
+	const rename = async (doc: KnowledgeDocumentInfo) => {
+		const title = (await promptDialog(t("renameDoc"), localizeError(doc.title)))?.trim();
+		if (!title || title === doc.title) return;
+		const ok = await call((c) => c.rpc("kb.renameDocument", { id: base.id, documentId: doc.id, title }));
+		if (ok !== undefined) await loadDocs();
+	};
+
+	const removePicked = async () => {
+		if (!(await confirmDialog(t("confirmDeleteDocs", { n: picked.size })))) return;
+		// One at a time: each removal rewrites the base's index. A failure stops here and the rest stay selected.
+		for (const documentId of picked) {
+			const ok = await call((c) => c.rpc("kb.removeDocument", { id: base.id, documentId }));
+			if (ok === undefined) break;
+		}
+		await Promise.all([loadDocs(), onChanged()]);
+	};
+
+	const toggle = (id: string) => setPicked((old) => new Set(old.has(id) ? [...old].filter((x) => x !== id) : [...old, id]));
 
 	const removeBase = async () => {
 		if (!(await confirmDialog(t("confirmDelete", { name: base.name })))) return;
@@ -402,7 +471,7 @@ function BaseDetail({ base, onChanged }: { base: KnowledgeBaseInfo; onChanged: (
 					</div>
 				</div>
 				<div className="flex gap-1.5">
-					<Button variant="outline" onClick={() => setConfiguring(true)} aria-label={t("embeddingSettings")} title={t("embeddingSettings")}>
+					<Button variant="outline" onClick={() => setConfiguring(true)} aria-label={t("settings")} title={t("settings")}>
 						<Settings2 className="size-4" />
 					</Button>
 					<Button variant="danger" onClick={() => void removeBase()}>
@@ -496,14 +565,31 @@ function BaseDetail({ base, onChanged }: { base: KnowledgeBaseInfo; onChanged: (
 			</section>
 
 			<section>
-				<h3 className="mb-3 text-xs font-semibold tracking-wide text-ink-500">{t("documents", { n: docs.length })}</h3>
+				<div className="mb-3 flex min-h-8 items-center gap-3">
+					<h3 className="text-xs font-semibold tracking-wide text-ink-500">{t("documents", { n: docs.length })}</h3>
+					{docs.length > 0 && (
+						<label className="ml-auto flex items-center gap-1.5 text-xs text-ink-400">
+							<input type="checkbox" className="accent-ink-400" checked={picked.size === docs.length} onChange={(e) => setPicked(new Set(e.target.checked ? docs.map((d) => d.id) : []))} />
+							{t("selectAll")}
+						</label>
+					)}
+					{picked.size > 0 && (
+						<Button variant="danger" onClick={() => void removePicked()}>
+							<Trash2 className="size-3.5" /> {t("deleteSelected", { n: picked.size })}
+						</Button>
+					)}
+				</div>
 				<div className="divide-y divide-[rgb(var(--hair)/var(--hair-a))] rounded-xl border hairline">
 					{docs.length === 0 && <p className="p-4 text-sm text-ink-500">{t("noDocs")}</p>}
 					{docs.map((d) => (
 						<div key={d.id} className="flex items-center gap-3 px-4 py-2.5">
+							<input type="checkbox" className="accent-ink-400" checked={picked.has(d.id)} onChange={() => toggle(d.id)} aria-label={localizeError(d.title)} />
 							<FileText className="size-4 text-ink-500" />
 							<span className="min-w-0 flex-1 truncate text-sm text-ink-200">{localizeError(d.title)}</span>
 							<span className="font-mono text-xs text-ink-500">{t("chunks", { n: d.chunks })}</span>
+							<Button onClick={() => void rename(d)} aria-label={t("renameDoc")} title={t("renameDoc")}>
+								<Pencil className="size-3.5" />
+							</Button>
 							<Button
 								variant="danger"
 								onClick={async () => {

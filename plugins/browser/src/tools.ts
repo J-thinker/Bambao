@@ -14,7 +14,7 @@ export const GUIDELINES = [
 
 const text = (value: string): PluginToolResult => ({ content: [{ type: "text", text: value }], details: {} });
 
-const TAB = { type: "string", description: "Tab id (t1, t2, ...). Defaults to the tab this chat used last, else the one on screen." };
+const TAB = { type: "string", description: "Tab id (t1, t2, ...). Defaults to the tab this chat used last, else the one on screen (browser_navigate opens a new tab instead when that one belongs to another chat)." };
 
 /** What browser_fetch needs from the plugin's settings; async so it waits for the saved settings to load. */
 export type FetchSettings = () => Promise<{ allowFetch: boolean; lang: string }>;
@@ -36,7 +36,7 @@ export function browserTools(browser: BrowserCore, agent: BrowserAgent, fetchSet
 			name: "browser_fetch",
 			label: "读取网页（HTTP）",
 			description:
-				"Read a web page or call a JSON endpoint over plain HTTP(S) GET, without the built-in browser (no download, no JavaScript). mode=text (default) returns the readable text, or only the elements matching `selector` " +
+				"Read a web page or call a JSON endpoint over plain HTTP(S) GET, without the built-in browser (no download, no JavaScript, none of the browser's cookies: a site the user is signed in to needs browser_navigate). mode=text (default) returns the readable text, or only the elements matching `selector` " +
 				"(tag, #id, .class, [attr], [attr=value], space for descendants, comma for alternatives); mode=links lists links as `text | url`; mode=raw returns the body unchanged. JSON is pretty-printed. " +
 				"Long results are paged with offset. Pages rendered by JavaScript come back nearly empty: use browser_navigate for those, or for login and clicks.",
 			promptSnippet: "browser_fetch: read a page's text, links or a JSON API over HTTP without the browser",

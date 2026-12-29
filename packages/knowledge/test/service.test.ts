@@ -90,3 +90,52 @@ describe("KnowledgeService.update", () => {
 		await expect(service.update(base.id, { embedding: { gatewayId: "zzz", model: "m" } })).rejects.toThrow(/embeddingGatewayMissing/);
 	});
 });
+
+describe("KnowledgeService documents", () => {
+	async function recording() {
+		const embedded: string[] = [];
+		const rows: { documentId: string; title: string; text: string }[] = [];
+		const store: KnowledgeStore = {
+			upsert: async (chunks) => void rows.push(...chunks),
+			search: async () => rows.map((r, i) => ({ documentId: r.documentId, title: r.title, text: r.text, score: i === 0 ? 0.7 : 0.3 })),
+			deleteDocument: async () => {},
+			count: async () => rows.length,
+			drop: async () => {},
+		};
+		const service = new KnowledgeService({
+			dataDir: await mkdtemp(join(tmpdir(), "kb-")),
+			stores: () => new Map([["mem", async () => store]]),
+			gateways: () => [gateway("a")],
+			embedFn: async (_g, _m, inputs) => (embedded.push(...inputs), inputs.map(() => [1, 2, 3])),
+		});
+		await service.load();
+		const base = await service.create({ name: "kb", store: "mem", embedding: { gatewayId: "a", model: "m1" } });
+		return { service, base, embedded, rows };
+	}
+
+	it("embeds the title with each chunk and stores the text as cut", async () => {
+		const { service, base, embedded, rows } = await recording();
+		await service.ingest(base.id, "公告〔2023〕1号", "正文。");
+		await service.ingest(base.id, "i18n:kbUntitled", "other");
+		expect(embedded).toEqual(["公告〔2023〕1号\n正文。", "other"]);
+		expect(rows.map((r) => r.text)).toEqual(["正文。", "other"]);
+	});
+
+	it("refuses content that is already in the base", async () => {
+		const { service, base } = await recording();
+		await service.ingest(base.id, "rules", "same\ntext");
+		await expect(service.ingest(base.id, "rules_2", "same\r\ntext\n")).rejects.toThrow(/kbDocumentDuplicate/);
+		expect(service.documents(base.id)).toHaveLength(1);
+	});
+
+	it("searches with the current title and drops hits under the threshold", async () => {
+		const { service, base } = await recording();
+		const doc = await service.ingest(base.id, "old", "one");
+		await service.ingest(base.id, "weak", "two");
+		await service.renameDocument(base.id, doc.id, " new ");
+		expect((await service.search(base.id, "q")).map((h) => h.title)).toEqual(["new", "weak"]);
+		await service.update(base.id, { minScore: 0.5 });
+		expect((await service.search(base.id, "q")).map((h) => h.title)).toEqual(["new"]);
+		expect((await service.update(base.id, { minScore: 0 })).minScore).toBeUndefined();
+	});
+});

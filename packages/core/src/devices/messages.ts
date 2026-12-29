@@ -10,7 +10,7 @@ import { DELTA_FLUSH_MS } from "./coalesce.ts";
 import type { RequestOptions } from "./peer-rpc.ts";
 import { PeerRpcError } from "./peer-rpc.ts";
 import type { DeviceProviderSpec } from "./pi-provider.ts";
-import { deviceModelId, deviceProviderId, MESSAGES_METHOD, type MessagesEvent, type MessagesParams, PI_STREAM_METHOD, STREAM_IDLE_MS, type WireEvent } from "./pi-wire.ts";
+import { deviceModelId, deviceProviderId, MESSAGES_METHOD, type MessagesEvent, type MessagesParams, OFFLINE_WAIT_MS, PI_STREAM_METHOD, RESEND_DELAY_MS, STREAM_IDLE_MS, TRANSIENT_PEER_CODES, type WireEvent } from "./pi-wire.ts";
 
 const PATH = /^\/v1\/messages(\/count_tokens)?(\?[\w=&.%-]*)?$/;
 /** Request headers that cross to B; everything else (keys, host, cookies) stays on A. */
@@ -77,6 +77,7 @@ export interface MessagesLink {
 	status(deviceId: string): "ready" | "offline" | "not_open";
 	request(deviceId: string, method: string, params: unknown, options: RequestOptions): Promise<unknown>;
 	resetSession(deviceId: string): void;
+	wake?(): void;
 }
 
 function failureText(err: unknown, device: string): string {
@@ -88,40 +89,60 @@ function failureText(err: unknown, device: string): string {
 	return `${device}: ${err instanceof Error ? err.message : String(err)}`;
 }
 
-async function forward(spec: DeviceProviderSpec, link: MessagesLink, idleMs: number, request: ForwardRequest): Promise<void> {
+/** Waits out a short disconnection; the status once it is over, or when the time or the request is up. */
+async function settledStatus(spec: DeviceProviderSpec, link: MessagesLink, deadline: number, signal: AbortSignal): Promise<ReturnType<MessagesLink["status"]>> {
+	for (;;) {
+		const status = link.status(spec.deviceId);
+		if (status !== "offline" || signal.aborted || Date.now() >= deadline) return status;
+		link.wake?.();
+		await new Promise((r) => setTimeout(r, 250));
+	}
+}
+
+async function forward(spec: DeviceProviderSpec, link: MessagesLink, idleMs: number, offlineWaitMs: number, request: ForwardRequest): Promise<void> {
 	const asked = String((JSON.parse(request.body) as { model?: unknown }).model ?? "");
 	// Claude Code also names models on its own (side requests, sub-agents): those come without B's provider.
 	const model = spec.models.find((m) => deviceModelId(m) === asked) ?? spec.models.find((m) => m.id === asked);
 	if (!model) throw new Error(`${spec.name} does not offer the model ${asked}`);
 	if (spec.incompatible) throw new Error(`${spec.name} runs a different major version of PI; update both devices`);
-	const status = link.status(spec.deviceId);
+	const deadline = Date.now() + offlineWaitMs;
+	const status = await settledStatus(spec, link, deadline, request.signal);
 	if (status !== "ready") throw new Error(failureText(new PeerRpcError(status === "not_open" ? "not_open" : "device_offline"), spec.name));
 
 	/** One call on the device with no fixed deadline, given up when nothing (keepalives included) arrives for a while. */
 	const call = async (method: string, params: unknown, onEvent: (data: unknown) => void): Promise<unknown> => {
-		const quiet = new AbortController();
-		let idle: ReturnType<typeof setTimeout> | undefined;
-		const touch = (): void => {
-			if (idle) clearTimeout(idle);
-			idle = setTimeout(() => {
-				link.resetSession(spec.deviceId);
-				quiet.abort();
-			}, idleMs);
-		};
-		touch();
-		try {
-			return await link.request(spec.deviceId, method, params, {
-				noTimeout: true,
-				signal: AbortSignal.any([request.signal, quiet.signal]),
-				onEvent: (data) => {
-					touch();
-					onEvent(data);
-				},
-			});
-		} catch (err) {
-			throw new Error(quiet.signal.aborted ? `${spec.name} stopped answering` : failureText(err, spec.name));
-		} finally {
-			if (idle) clearTimeout(idle);
+		let replied = false;
+		for (;;) {
+			const quiet = new AbortController();
+			let idle: ReturnType<typeof setTimeout> | undefined;
+			const touch = (): void => {
+				if (idle) clearTimeout(idle);
+				idle = setTimeout(() => {
+					link.resetSession(spec.deviceId);
+					quiet.abort();
+				}, idleMs);
+			};
+			touch();
+			try {
+				return await link.request(spec.deviceId, method, params, {
+					noTimeout: true,
+					signal: AbortSignal.any([request.signal, quiet.signal]),
+					onEvent: (data) => {
+						touch();
+						if ((data as { type?: unknown } | null)?.type !== "keepalive") replied = true;
+						onEvent(data);
+					},
+				});
+			} catch (err) {
+				if (quiet.signal.aborted) throw new Error(`${spec.name} stopped answering`);
+				// The connection dropped before any of the reply came: ask again (see pi-provider.ts).
+				const lost = err instanceof PeerRpcError && TRANSIENT_PEER_CODES.has(err.code);
+				if (replied || !lost || request.signal.aborted || Date.now() >= deadline) throw new Error(failureText(err, spec.name));
+				await new Promise((r) => setTimeout(r, RESEND_DELAY_MS));
+				if ((await settledStatus(spec, link, deadline, request.signal)) !== "ready") throw new Error(failureText(err, spec.name));
+			} finally {
+				if (idle) clearTimeout(idle);
+			}
 		}
 	};
 
@@ -136,7 +157,7 @@ async function forward(spec: DeviceProviderSpec, link: MessagesLink, idleMs: num
 }
 
 /** One gateway per device with models, under the same ids its PI provider uses. */
-export function deviceGateways(specs: readonly DeviceProviderSpec[], link: MessagesLink, idleMs = STREAM_IDLE_MS): RelayGateway[] {
+export function deviceGateways(specs: readonly DeviceProviderSpec[], link: MessagesLink, idleMs = STREAM_IDLE_MS, offlineWaitMs = OFFLINE_WAIT_MS): RelayGateway[] {
 	return specs.flatMap((spec) => {
 		if (!spec.models.length) return [];
 		return [
@@ -156,7 +177,7 @@ export function deviceGateways(specs: readonly DeviceProviderSpec[], link: Messa
 					...(m.maxTokens ? { maxTokens: m.maxTokens } : {}),
 					cost: m.cost,
 				})),
-				forward: (request) => forward(spec, link, idleMs, request),
+				forward: (request) => forward(spec, link, idleMs, offlineWaitMs, request),
 				credentials: new Map(spec.models.map((m) => [deviceModelId(m), m.credential])),
 			} satisfies RelayGateway,
 		];

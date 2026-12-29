@@ -24,7 +24,7 @@ import { canonicalTool, BAMBAO_MCP_SERVER } from "./tool-map.ts";
 import type { LaunchPolicyKey } from "@bambao/protocol";
 import { modeAllows, type LaunchPolicy } from "../launch-policy.ts";
 import type { PolicyApplyResult } from "../policy-coordinator.ts";
-import { ccCompactionEnv, ccCompactionSettings, ccModeTools, ccNeedsStaticContext, ccPluginsOption, ccSystemPrompt, ccVeilEnv, classifyCcPolicy } from "./cc-policy.ts";
+import { ccCompactionEnv, ccCompactionSettings, ccModeTools, ccNeedsStaticContext, ccPluginsOption, ccSystemPrompt, ccToolTimeoutEnv, ccVeilEnv, classifyCcPolicy } from "./cc-policy.ts";
 import { ensureSkillsPlugin } from "./cc-skills-plugin.ts";
 
 export const CC_CAPABILITIES: RuntimeCapabilities = {
@@ -236,7 +236,7 @@ export class ClaudeCodeSession implements RuntimeSession {
 		this.pendingPolicy = undefined;
 		const policy = await this.launchPolicy();
 		const mode = policy?.mode ?? null;
-		const env: Record<string, string | undefined> = { ...process.env, ...this.extraEnv, CLAUDE_AGENT_SDK_CLIENT_APP: "bambao", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", ...(policy ? ccCompactionEnv(policy) : {}) };
+		const env: Record<string, string | undefined> = { ...process.env, ...this.extraEnv, CLAUDE_AGENT_SDK_CLIENT_APP: "bambao", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", ...(policy ? { ...ccCompactionEnv(policy), ...ccToolTimeoutEnv(policy) } : {}) };
 		const switches = ccToolSwitches(this.peer, NATIVE_TOOLS, PEER_NATIVE_TOOLS);
 		const pluginDir = policy ? await this.skillsPlugin(policy) : undefined;
 		const options: Options = {

@@ -219,6 +219,8 @@ export class PluginHost {
 	/** Wired by the session host; no-ops in the TUI where PI owns the session. */
 	reloadSessions: () => Promise<void> = async () => {};
 	workspaces: () => Promise<WorkspaceRef[]> = async () => [];
+	/** Wired by the session host: every folder the app knows (see PluginContext.folders). */
+	folders: () => Promise<string[]> = async () => [];
 	/** Wired by the session host: whether a chat in this folder is a coding chat (non-coding tools deferred). */
 	toolScene: (cwd: string) => Promise<ToolScene> = async () => "full";
 	/** Context the host itself adds for every session (e.g. a project's additional folders). */
@@ -841,6 +843,7 @@ export class PluginHost {
 			settings: this.options.settings(name),
 			gateways: () => this.options.gateways(),
 			workspaces: () => this.workspaces(),
+			folders: () => this.folders(),
 			// A run that names no model, on PI, uses the Settings default; another agent runtime has its own models.
 			runAgent: (options) => this.runAgent(!options.model && (!options.runtime || options.runtime === "pi") && !options.sessionId ? { ...options, ...(defaultModel() ? { model: defaultModel() } : {}) } : options),
 			openSession: (options) => this.openSession(options),

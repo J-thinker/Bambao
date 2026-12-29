@@ -36,6 +36,8 @@ export function goalActiveMs(goal: GoalState, now: number): number | null {
 
 export const GOAL_DEFAULT_TURNS = 30;
 export const GOAL_MAX_TURNS = 1000;
+/** Upper bound of the tool time limit setting: a day. */
+export const TOOL_TIMEOUT_MAX_MINUTES = 1440;
 
 /** Opens every turn the host sends for a goal; the UI shows such a message as a compact goal marker instead of the text. */
 export const GOAL_DIRECTIVE_TAG = "goal_directive";

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { embed } from "@bambao/gateway";
@@ -13,7 +13,10 @@ interface BaseRecord {
 	store: string;
 	embedding: { gatewayId: string; model: string };
 	dimensions?: number;
-	documents: KnowledgeDocumentInfo[];
+	/** Hits scoring below this are dropped; unset keeps every one of the top K. */
+	minScore?: number;
+	/** `hash` is of the ingested text; documents added before it was recorded have none. */
+	documents: (KnowledgeDocumentInfo & { hash?: string })[];
 }
 
 export interface KnowledgeServiceOptions {
@@ -28,6 +31,8 @@ const EMBED_BATCH = 10;
 /** Chunk sizes in characters, tried in turn: some models take no more than 512 tokens per input. */
 const CHUNK_SIZES = [800, 400, 200];
 const MAX_DOCUMENT_CHARS = 2_000_000;
+/** How much of a title goes in front of each chunk when it is embedded. */
+const MAX_HEADER_CHARS = 100;
 
 /** The gateway refused what was sent (too many or too long inputs, among others), as opposed to failing to serve it. */
 const isRefusedInput = (err: unknown): boolean => err instanceof AppError && err.code === "embeddingFailed" && [400, 413, 422].includes(Number(err.params.status));
@@ -83,7 +88,7 @@ export class KnowledgeService {
 		return this.info(record);
 	}
 
-	async update(id: string, patch: { name?: string; description?: string; embedding?: { gatewayId: string; model: string } }): Promise<KnowledgeBaseInfo> {
+	async update(id: string, patch: { name?: string; description?: string; minScore?: number; embedding?: { gatewayId: string; model: string } }): Promise<KnowledgeBaseInfo> {
 		const record = this.require(id);
 		if (patch.embedding) {
 			const { gatewayId, model } = patch.embedding;
@@ -106,6 +111,8 @@ export class KnowledgeService {
 			record.name = patch.name.trim();
 		}
 		if (patch.description !== undefined) record.description = patch.description.trim() || undefined;
+		// 0 turns the threshold off.
+		if (patch.minScore !== undefined) record.minScore = patch.minScore > 0 ? Math.min(patch.minScore, 1) : undefined;
 		await this.persist();
 		return this.info(record);
 	}
@@ -128,7 +135,11 @@ export class KnowledgeService {
 		if (text.length > MAX_DOCUMENT_CHARS) throw new AppError("kbDocumentTooLarge", { max: MAX_DOCUMENT_CHARS });
 		if (!text.trim()) throw new AppError("kbDocumentEmpty");
 
-		const { chunks, vectors } = await this.embedDocument(record, text);
+		const hash = createHash("sha256").update(text.replace(/\r\n/g, "\n").trim()).digest("hex");
+		const same = record.documents.find((d) => d.hash === hash);
+		if (same) throw new AppError("kbDocumentDuplicate", { title: same.title });
+
+		const { chunks, vectors } = await this.embedDocument(record, title, text);
 		if (!record.dimensions) record.dimensions = vectors[0]?.length;
 		const documentId = randomUUID();
 		const store = await this.store(record);
@@ -136,7 +147,7 @@ export class KnowledgeService {
 			chunks.map((chunk, i) => ({ id: `${documentId}:${i}`, documentId, title, text: chunk, vector: vectors[i] ?? [] })),
 		);
 		const doc: KnowledgeDocumentInfo = { id: documentId, title, chunks: chunks.length, addedAt: new Date().toISOString() };
-		record.documents.push(doc);
+		record.documents.push({ ...doc, hash });
 		await this.persist();
 		return doc;
 	}
@@ -148,23 +159,38 @@ export class KnowledgeService {
 		await this.persist();
 	}
 
+	/** Changes what a document is called. Its vectors keep the title they were embedded with. */
+	async renameDocument(id: string, documentId: string, title: string): Promise<void> {
+		const record = this.require(id);
+		if (!title.trim()) throw new AppError("kbNameEmpty");
+		record.documents = record.documents.map((d) => (d.id === documentId ? { ...d, title: title.trim() } : d));
+		await this.persist();
+	}
+
 	async search(id: string, query: string, topK = 5): Promise<KnowledgeHit[]> {
 		const record = this.require(id);
 		if (!record.dimensions || !query.trim()) return [];
 		const [vector] = await this.embedAll(record, [query]);
 		const hits = await (await this.store(record)).search(vector ?? [], Math.min(Math.max(topK, 1), 20));
-		return hits.map((h) => ({ documentId: h.documentId, title: h.title, text: h.text, score: h.score }));
+		// The store keeps the title a chunk was written with; the record has the current one.
+		const titles = new Map(record.documents.map((d) => [d.id, d.title]));
+		return hits
+			.filter((h) => h.score >= (record.minScore ?? -Infinity))
+			.map((h) => ({ documentId: h.documentId, title: titles.get(h.documentId) ?? h.title, text: h.text, score: h.score }));
 	}
 
 	/** Cuts and embeds a document, cutting finer when the model refuses a chunk even on its own. */
-	private async embedDocument(record: BaseRecord, text: string, sizes: number[] = CHUNK_SIZES): Promise<{ chunks: string[]; vectors: number[][] }> {
+	private async embedDocument(record: BaseRecord, title: string, text: string, sizes: number[] = CHUNK_SIZES): Promise<{ chunks: string[]; vectors: number[][] }> {
 		const [size = 800, ...finer] = sizes;
 		const chunks = chunkText(text, { size, overlap: Math.round(size * 0.15) });
+		// The title is embedded with every chunk, so a document can be found by what it is called; the stored text stays as cut.
+		// "i18n:..." stands for an untitled document.
+		const header = title.startsWith("i18n:") ? "" : `${title.slice(0, MAX_HEADER_CHARS)}\n`;
 		try {
-			return { chunks, vectors: await this.embedAll(record, chunks) };
+			return { chunks, vectors: await this.embedAll(record, chunks.map((chunk) => header + chunk)) };
 		} catch (err) {
 			if (!finer.length || !isRefusedInput(err)) throw err;
-			return this.embedDocument(record, text, finer);
+			return this.embedDocument(record, title, text, finer);
 		}
 	}
 
@@ -221,6 +247,7 @@ export class KnowledgeService {
 			description: b.description,
 			store: b.store,
 			embedding: b.embedding,
+			minScore: b.minScore,
 			documentCount: b.documents.length,
 			chunkCount: b.documents.reduce((n, d) => n + d.chunks, 0),
 		};

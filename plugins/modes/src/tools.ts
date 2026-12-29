@@ -15,6 +15,7 @@ const PLUGIN_TOOLS = [
 	"todo_write",
 	"open_file",
 	"knowledge_search",
+	"knowledge_list",
 	"memory_search",
 	"memory_save",
 	"memory_forget",

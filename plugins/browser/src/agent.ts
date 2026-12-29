@@ -75,6 +75,15 @@ export class BrowserAgent {
 		this.settingsAllowEval = allowEval;
 	}
 
+	/** Tab id -> the chat driving it, so another chat's navigation opens its own tab instead of replacing that page. */
+	private readonly owners = new Map<string, string>();
+
+	/** The chat works on this tab from now on. */
+	private claim(sid: string, tabId: string): void {
+		this.mem(sid).tab = tabId;
+		this.owners.set(tabId, sid);
+	}
+
 	private mem(sid: string) {
 		let m = this.sessions.get(sid);
 		if (!m) {
@@ -90,10 +99,11 @@ export class BrowserAgent {
 		const m = this.mem(sid);
 		if (id) {
 			const t = this.browser.tab(id);
-			m.tab = t.id;
+			this.claim(sid, t.id);
 			return t;
 		}
 		if (m.tab && this.browser.hasTab(m.tab)) return this.browser.tab(m.tab);
+		// Reading the page on screen is fine even when it is another chat's; only `navigate` may not reuse that one.
 		const t = this.browser.activeTab ?? (await this.browser.newTab("about:blank", true, true));
 		m.tab = t.id;
 		return t;
@@ -166,8 +176,12 @@ export class BrowserAgent {
 		let tab: Tab;
 		if (p.newTab) {
 			tab = await this.browser.newTab("about:blank", true, true);
-			this.mem(sid).tab = tab.id;
-		} else tab = await this.tabFor(sid, p.tab);
+		} else {
+			tab = await this.tabFor(sid, p.tab);
+			const owner = this.owners.get(tab.id);
+			if (!p.tab && !p.action && owner && owner !== sid) tab = await this.browser.newTab("about:blank", true, true);
+		}
+		this.claim(sid, tab.id);
 		this.browser.setAgentTab(tab, p.action ?? "navigate");
 		const before = tab.navigations;
 		let target = "";
@@ -208,13 +222,13 @@ export class BrowserAgent {
 		if (action === "new") {
 			const t = await this.browser.newTab(p.url ? undefined : "about:blank", true, true);
 			if (p.url) await this.browser.navigate(t, p.url);
-			this.mem(sid).tab = t.id;
+			this.claim(sid, t.id);
 			await t.waitFor(() => !t.loading, 15_000);
 		} else if (action === "select") {
 			if (!p.tab) throw new UserFacingError("需要 tab");
 			const t = this.browser.tab(p.tab);
 			this.browser.activate(t.id);
-			this.mem(sid).tab = t.id;
+			this.claim(sid, t.id);
 		} else if (action === "close") {
 			const t = await this.tabFor(sid, p.tab);
 			await this.browser.closeTab(t.id);
@@ -472,7 +486,7 @@ export class BrowserAgent {
 		const opened = this.browser.allTabs().filter((t) => !tabsBefore.has(t.id));
 		const fresh = opened[opened.length - 1];
 		if (fresh) {
-			this.mem(sid).tab = fresh.id;
+			this.claim(sid, fresh.id);
 			fresh.agent = true;
 			await fresh.waitFor(() => !fresh.loading, 15_000, signal);
 			await fresh.refreshTitle();

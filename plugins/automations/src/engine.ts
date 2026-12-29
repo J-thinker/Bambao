@@ -87,8 +87,8 @@ export class AutomationEngine {
 	private schedule(task: AutomationTask, from: Date): void {
 		const next = task.enabled ? nextRun(task.schedule, from) : undefined;
 		task.nextRunAt = next?.toISOString();
-		// A one-off task that has fired has nothing left to wait for.
-		if (task.enabled && !next && task.schedule.type === "once") task.enabled = false;
+		// A one-off task that has fired, or a window whose dates are over, has nothing left to wait for.
+		if (task.enabled && !next && (task.schedule.type === "once" || task.schedule.type === "window")) task.enabled = false;
 	}
 
 	/** Writes the state to disk. Failures are logged and also reach the caller, so a create never claims success without being saved. */

@@ -13,6 +13,8 @@ export interface LaunchPolicy {
 	veil: VeilPolicy;
 	skillDirs: string[];
 	mcpServers: UserMcpServer[];
+	/** Longest one tool call may run; unset keeps the runtime's own limit. */
+	toolTimeoutMinutes?: number;
 }
 
 export const NO_VEIL: VeilPolicy = { enabled: false, relayBaseUrl: null };
@@ -87,7 +89,7 @@ export function mergeContributions(parts: readonly unknown[]): PolicyContributio
 	}, {});
 }
 
-export function computeLaunchPolicy(input: { autoCompaction: boolean; compactPercent: number; contribution: PolicyContribution; mcpServers: UserMcpServer[] }): LaunchPolicy {
+export function computeLaunchPolicy(input: { autoCompaction: boolean; compactPercent: number; contribution: PolicyContribution; mcpServers: UserMcpServer[]; toolTimeoutMinutes?: number }): LaunchPolicy {
 	const { contribution } = input;
 	return {
 		autoCompaction: input.autoCompaction,
@@ -96,6 +98,7 @@ export function computeLaunchPolicy(input: { autoCompaction: boolean; compactPer
 		veil: contribution.veil ?? NO_VEIL,
 		skillDirs: uniqueByFolderName(contribution.skillDirs ?? []),
 		mcpServers: [...input.mcpServers],
+		...(input.toolTimeoutMinutes ? { toolTimeoutMinutes: input.toolTimeoutMinutes } : {}),
 	};
 }
 
@@ -119,6 +122,7 @@ const POLICY_FIELDS: readonly { key: LaunchPolicyKey; value: (p: LaunchPolicy) =
 	{ key: "veil", value: (p) => stableJson(p.veil) },
 	{ key: "skills", value: (p) => unordered(p.skillDirs) },
 	{ key: "mcp", value: (p) => unordered(p.mcpServers) },
+	{ key: "toolTimeout", value: (p) => stableJson(p.toolTimeoutMinutes) },
 ];
 
 /** Keys whose value differs (stable JSON compare; skillDirs and mcpServers order-insensitive). */

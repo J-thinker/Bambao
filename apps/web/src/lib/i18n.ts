@@ -30,9 +30,12 @@ export function tr<K extends string>(dict: Dict<K>, key: K, vars?: Record<string
 export function relativeTime(iso: string, lang: Lang): string {
 	const diff = (Date.now() - new Date(iso).getTime()) / 1000;
 	const rtf = new Intl.RelativeTimeFormat(lang === "zh" ? "zh" : "en", { numeric: "auto" });
-	if (diff < 60) return rtf.format(0, "second");
-	if (diff < 3600) return rtf.format(-Math.floor(diff / 60), "minute");
-	if (diff < 86400) return rtf.format(-Math.floor(diff / 3600), "hour");
-	if (diff < 86400 * 30) return rtf.format(-Math.floor(diff / 86400), "day");
+	// A time ahead counts forward; -1 keeps the sign the formatter expects.
+	const sign = diff < 0 ? 1 : -1;
+	const age = Math.abs(diff);
+	if (age < 60) return rtf.format(0, "second");
+	if (age < 3600) return rtf.format(sign * Math.floor(age / 60), "minute");
+	if (age < 86400) return rtf.format(sign * Math.floor(age / 3600), "hour");
+	if (age < 86400 * 30) return rtf.format(sign * Math.floor(age / 86400), "day");
 	return new Date(iso).toLocaleDateString(lang === "zh" ? "zh" : "en");
 }

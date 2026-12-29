@@ -593,6 +593,7 @@ export function handleFrame(frame: ServerFrame): void {
 			// the star card may only consider showing after a few of those. See lib/star.ts.
 			if (frame.event.type === "agent_settled" && !frame.event.aborted) noteUse();
 			speedTracker.feed(frame.sessionId, frame.event, Date.now());
+			if (frame.event.type === "tool_execution_start" && frame.sessionId !== active?.id) noteBackgroundBrowser(frame.sessionId, frame.event.toolName);
 			if (frame.event.type === "freehand_tidied") {
 				const tidy = frame.event.tidy;
 				const known = get().freehand[frame.sessionId];
@@ -2026,12 +2027,21 @@ useStore.subscribe((s) => {
 	// A new chat that just got its first message keeps what the user opened beside it.
 	const next = workbenches.get(key) ?? (prev === "draft" ? s.workbench : NO_WORKBENCH);
 	if (next !== s.workbench) useStore.setState({ workbench: next });
-	// The browser is shared, so bring forward the page this conversation was working on.
-	if (key !== "draft" && next.tabs.some((t) => t.kind === "browser")) void get().client?.rpc("plugin.call", { plugin: "browser", method: "session.focus", params: { sessionId: key } }).catch(() => undefined);
+	// The browser is shared, so bring forward the page this conversation was working on. Told even without a browser
+	// tab yet: it also says whose panel is on screen, so other chats' browsing does not take it over.
+	if (key !== "draft" && pluginActive(get().plugins, "browser")) void get().client?.rpc("plugin.call", { plugin: "browser", method: "session.focus", params: { sessionId: key } }).catch(() => undefined);
 });
 
 /** Browser tools that put something on screen bring the browser panel up, so the user can watch. */
 const BROWSER_VISIBLE_TOOLS = new Set(["browser_navigate", "browser_act", "browser_keys", "browser_tabs"]);
+
+/** A chat in the background started browsing: its panel has the browser when the user comes back to it. */
+function noteBackgroundBrowser(sessionId: string, name: string): void {
+	if (sessionId === wbOwner || !BROWSER_VISIBLE_TOOLS.has(name) || !pluginActive(get().plugins, "workbench") || !pluginActive(get().plugins, "browser")) return;
+	const wb = workbenches.get(sessionId) ?? NO_WORKBENCH;
+	const tabs = wb.tabs.some((t) => t.kind === "browser") ? wb.tabs : [...wb.tabs, { id: "browser", kind: "browser" as const }];
+	workbenches.set(sessionId, { ...wb, tabs, active: "browser", collapsed: false });
+}
 
 /** A live tool call on the viewer's behalf opens its tab; history loaded on connect never does. */
 function noteWorkbenchTool(name: string, args: unknown, cwd: string): void {

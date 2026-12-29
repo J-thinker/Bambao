@@ -282,3 +282,34 @@ describe("automation that runs a flow", () => {
 		await h.engine.stop();
 	});
 });
+
+describe("window schedule", () => {
+	// 2027-01-01 is a Friday.
+	const s = { type: "window", startDate: "2027-01-01", endDate: "2027-01-31", days: [1, 2, 3, 4, 5], from: "08:00", to: "20:00", everyMinutes: 300 } as const satisfies AutomationSchedule;
+
+	it("fires on slots counted from `from`, on chosen days, between the dates", () => {
+		expect(nextRun(s, local(2026, 12, 1))).toEqual(local(2027, 1, 1, 8));
+		expect(nextRun(s, local(2027, 1, 1, 8))).toEqual(local(2027, 1, 1, 13));
+		expect(nextRun(s, local(2027, 1, 1, 14, 7))).toEqual(local(2027, 1, 1, 18));
+		// 23:00 is past `to`, and the weekend is not chosen.
+		expect(nextRun(s, local(2027, 1, 1, 18))).toEqual(local(2027, 1, 4, 8));
+		expect(nextRun(s, local(2027, 1, 29, 18))).toBeUndefined();
+		expect(nextRun(s, local(2027, 3, 1))).toBeUndefined();
+		expect(catchUpDue(s, local(2027, 1, 1, 8), local(2027, 1, 1, 9))).toBe(false);
+	});
+
+	it("validates and describes", () => {
+		expect(validateSchedule(s)).toEqual([]);
+		expect(describeSchedule(s)).toBe("2027/1/1–2027/1/31 每周一、二、三、四、五 08:00–20:00 每 5 小时");
+		for (const bad of [{ endDate: "2026-12-31" }, { startDate: "2027-02-30" }, { from: "22:00", to: "02:00" }, { everyMinutes: 1 }, { days: [] }, { endDate: "2027-01-02", days: [1] }]) expect(validateSchedule({ ...s, ...bad }), JSON.stringify(bad)).not.toEqual([]);
+	});
+
+	it("is switched off once its last slot has passed", async () => {
+		const h = harness();
+		await h.engine.start();
+		const task = await h.engine.create(input({ schedule: { ...s, startDate: "2020-01-01", endDate: "2020-01-31" } }));
+		expect(task).toMatchObject({ enabled: false });
+		expect(task.nextRunAt).toBeUndefined();
+		await h.engine.stop();
+	});
+});

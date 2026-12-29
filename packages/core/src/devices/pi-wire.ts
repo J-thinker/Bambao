@@ -15,6 +15,12 @@ export const DEVICE_PROVIDER_PREFIX = "device:";
 export const KEEPALIVE_INTERVAL_MS = 10_000;
 /** A gives up on a stream that sent nothing at all (keepalives included) for this long. */
 export const STREAM_IDLE_MS = 30_000;
+/** A device (or this one's own link) that reads as offline is often just reconnecting: a request waits this long for it. */
+export const OFFLINE_WAIT_MS = 15_000;
+/** Before a request that never got a reply is sent again. */
+export const RESEND_DELAY_MS = 1_000;
+/** Failures of the connection, not of the request: asking again can work. */
+export const TRANSIENT_PEER_CODES: ReadonlySet<string> = new Set(["device_offline", "timeout", "handshake_timeout"]);
 /** B gives up on a model request whose upstream produced no event (keepalives are B's own) for this long. */
 export const UPSTREAM_IDLE_MS = 5 * 60_000;
 /** Streams one device may run on another at once. */

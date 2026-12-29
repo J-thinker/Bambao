@@ -2,6 +2,7 @@ import { lstatSync } from "node:fs";
 import { resolve } from "node:path";
 import { Type } from "typebox";
 import { FREEHAND_TOOL } from "./agent/pi/freehand-operations.ts";
+import { limitShellTimeout, SHELL_TOOLS } from "./agent/pi/shell-watchdog.ts";
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { PluginTool } from "@bambao/plugin-sdk";
 import type { PermissionMode, PermissionPrompt, RunAccess } from "@bambao/protocol";
@@ -125,6 +126,8 @@ export class PermissionGate {
 	contextFile: string | undefined;
 	/** Canonical tool names the active mode allows (set by the PolicyCoordinator); undefined or empty means no restriction. Applies in every permission mode. */
 	modeTools: readonly string[] | undefined;
+	/** The user's tool time limit (set by the PolicyCoordinator), applied to PI's shell calls; undefined means no limit. */
+	toolTimeoutMinutes: number | undefined;
 	ask: ((prompt: PermissionPrompt, signal?: AbortSignal) => Promise<string | undefined>) | undefined;
 	onModeChange: ((mode: PermissionMode) => void) | undefined;
 
@@ -255,6 +258,7 @@ export class PermissionGate {
 
 				pi.on("tool_call", async (event, ctx) => {
 					const input = event.input as Record<string, unknown>;
+					if (this.toolTimeoutMinutes && SHELL_TOOLS.has(event.toolName)) limitShellTimeout(input, this.toolTimeoutMinutes * 60);
 					const readOnly = pi.getAllTools().find((t) => t.name === event.toolName)?.annotations?.readOnlyHint === true;
 					return this.evaluate({ toolName: event.toolName, input, readOnly, cwd: ctx.cwd, signal: ctx.signal });
 				});

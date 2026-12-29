@@ -111,7 +111,7 @@ import { GoalTracker, type GoalView } from "./goal.ts";
 import { replyAsMain } from "./ask/parallel-reply.ts";
 import { AskService, completeText, type AskModel } from "./ask/service.ts";
 import { AskStore } from "./ask/store.ts";
-import { Supervisor } from "./ask/supervisor.ts";
+import { ASK_WATCH_PREFIX, Supervisor } from "./ask/supervisor.ts";
 import { listExternalApps, openInExternalApp, openUrlNative, pickFolderNative } from "./native-dialog.ts";
 import { checkImages, imageOnlyTitle, titleWithoutNote } from "./images.ts";
 import { cleanTitle, TITLE_TIMEOUT_MS, titleRequest } from "./session-title.ts";
@@ -265,7 +265,6 @@ export function turnStart(messages: readonly { role: string }[], end: number, tu
 /** Offered in every chat's slash menu, whatever the agent. */
 /** Opens a message the user approved in 问一下 and sent to the main agent, so the chat shows where it came from. */
 const ASK_RELAY_PREFIX = "[Sent from 问一下 with the user's approval]";
-const ASK_WATCH_PREFIX = "[Sent from 问一下, which the user put in charge of this goal]";
 /** Most questions to the agents of one conversation being answered at the same time. */
 const MAX_PARALLEL_REPLIES = 3;
 const ASK_SLASH_COMMAND: CommandInfo = { name: ASK_COMMAND.slice(1), description: "问一下: ask about this conversation in the side panel; nothing is added to the chat", source: "builtin" };
@@ -367,6 +366,7 @@ export class BambaoHost {
 		store: this.askStore,
 		model: (id) => this.ask.modelFor(id),
 		messages: (id) => this.require(id).session.messages(),
+		history: (id) => this.require(id).session.snapshotState().messages,
 		view: (id) => this.goalView(id),
 		instruct: (id, text) => this.prompt(id, `${ASK_WATCH_PREFIX}\n${text}`, undefined, undefined),
 		askMain: (id, question, signal) => this.replyForMain(id, question, "the side assistant in charge of the goal", signal),
@@ -418,7 +418,7 @@ export class BambaoHost {
 			authChanged: () => this.deviceHub.authChanged(),
 		});
 		this.deviceHub = new DeviceHub({
-			credentials: () => this.center.linkCredentials(),
+			credentials: (fresh) => this.center.linkCredentials(fresh),
 			signedIn: () => this.center.signedIn(),
 			isOpen: () => runtime.config.get().devicesOpen,
 			appVersion: BAMBAO_VERSION,
@@ -439,6 +439,7 @@ export class BambaoHost {
 						online: (id) => deviceModels.online(id),
 						stream: (id, params, { signal, onEvent }) => hub.request(id, PI_STREAM_METHOD, params, { noTimeout: true, signal, onEvent }),
 						resetSession: (id) => hub.resetSession(id),
+						wake: () => hub.wake(),
 					}),
 				onChanged: () => this.listener.devicesChanged?.(),
 				log: (m) => console.info(m),
@@ -468,13 +469,21 @@ export class BambaoHost {
 		this.pluginMarketTimers.push(setTimeout(checkPlugins, 30_000), setInterval(checkPlugins, 24 * 60 * 60_000));
 		for (const t of this.pluginMarketTimers) t.unref?.();
 		this.policies = new PolicyCoordinator({
-			settings: () => ({ autoCompaction: this.autoCompaction(), compactPercent: this.compactPercent() }),
+			settings: () => ({ autoCompaction: this.autoCompaction(), compactPercent: this.compactPercent(), toolTimeoutMinutes: this.runtime.config.get().toolTimeoutMinutes }),
 			plugins: runtime.plugins,
 			emit: (id, e) => this.listener.event(id, e),
 		});
 		runtime.plugins.onPolicyChanged = () => this.policies.invalidate();
 		runtime.plugins.reloadSessions = () => this.reloadSessions();
 		runtime.plugins.workspaces = async () => (await this.workspaces.list()).map((w) => ({ id: w.id, path: w.path, name: w.name }));
+		runtime.plugins.folders = async () => [
+			...new Set([
+				...(await this.workspaces.list()).flatMap((w) => [w.path, ...(w.extraPaths ?? [])]),
+				this.cwd,
+				...this.index.list().map((e) => e.cwd),
+				...[...this.live.values()].map((l) => l.session.cwd),
+			]),
+		];
 		// A chat is a coding chat when it works in a registered code project (or a worktree of one).
 		runtime.plugins.toolScene = async (cwd) => {
 			const root = this.worktrees.rootOf(cwd);
@@ -776,6 +785,7 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 			status: (id) => models.status(id),
 			request: (id, method, params, options) => hub.request(id, method, params, options),
 			resetSession: (id) => hub.resetSession(id),
+			wake: () => hub.wake(),
 		});
 	}
 
@@ -1900,7 +1910,7 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 	}
 
 	private hostSettings(): HostSettings {
-		return { autoCompaction: this.autoCompaction(), workspaceRoot: this.workspaceRoot(), defaultAgent: this.defaultAgent(), defaultPermission: this.defaultPermission(), defaultThinking: this.defaultThinking(), goalTurns: this.runtime.config.get().goalTurns || GOAL_DEFAULT_TURNS, compactPercent: this.compactPercent(), worktreeMode: this.worktreeMode(), worktreeDefault: this.runtime.config.get().worktreeDefault, worktreeStrategy: this.worktreeStrategy(), worktreeAutoPull: this.runtime.config.get().worktreeAutoPull, recycleDays: this.runtime.config.get().recycleDays, defaultContextMode: this.runtime.config.get().defaultContextMode === "freehand" ? "freehand" : "auto", defaultModels: this.runtime.config.get().defaultModels };
+		return { autoCompaction: this.autoCompaction(), workspaceRoot: this.workspaceRoot(), defaultAgent: this.defaultAgent(), defaultPermission: this.defaultPermission(), defaultThinking: this.defaultThinking(), goalTurns: this.runtime.config.get().goalTurns || GOAL_DEFAULT_TURNS, toolTimeoutMinutes: this.runtime.config.get().toolTimeoutMinutes, compactPercent: this.compactPercent(), worktreeMode: this.worktreeMode(), worktreeDefault: this.runtime.config.get().worktreeDefault, worktreeStrategy: this.worktreeStrategy(), worktreeAutoPull: this.runtime.config.get().worktreeAutoPull, recycleDays: this.runtime.config.get().recycleDays, defaultContextMode: this.runtime.config.get().defaultContextMode === "freehand" ? "freehand" : "auto", defaultModels: this.runtime.config.get().defaultModels };
 	}
 
 	/** The permission mode new chats start in; unknown values (a hand-edited config) fall back to asking first. */
@@ -2203,7 +2213,7 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 		},
 
 		"settings.get": () => this.hostSettings(),
-		"settings.set": async ({ defaultModels, autoCompaction, workspaceRoot, defaultAgent, defaultPermission, defaultThinking, goalTurns, compactPercent, defaultContextMode, worktreeMode, worktreeDefault, worktreeStrategy, worktreeAutoPull, recycleDays }) => {
+		"settings.set": async ({ defaultModels, autoCompaction, workspaceRoot, defaultAgent, defaultPermission, defaultThinking, goalTurns, toolTimeoutMinutes, compactPercent, defaultContextMode, worktreeMode, worktreeDefault, worktreeStrategy, worktreeAutoPull, recycleDays }) => {
 			if (typeof autoCompaction === "boolean") {
 				// Bambao's config is the source for every runtime; PI's settings.json mirrors it for the TUI.
 				await this.runtime.config.setAutoCompaction(autoCompaction);
@@ -2245,6 +2255,10 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 				await this.runtime.config.setDefaultThinking(next);
 			}
 			if (typeof goalTurns === "number") await this.runtime.config.setGoalTurns(Math.min(GOAL_MAX_TURNS, goalTurns));
+			if (typeof toolTimeoutMinutes === "number") {
+				await this.runtime.config.setToolTimeoutMinutes(toolTimeoutMinutes);
+				this.policies.invalidate();
+			}
 			return this.hostSettings();
 		},
 		"session.stats": ({ sessionId }) => this.sessionStats(sessionId),
@@ -2809,6 +2823,10 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 		"kb.ingest": ({ id, title, text }) => this.runtime.knowledge.ingest(id, title.trim() || "i18n:kbUntitled", text),
 		"kb.removeDocument": async ({ id, documentId }) => {
 			await this.runtime.knowledge.removeDocument(id, documentId);
+			return null;
+		},
+		"kb.renameDocument": async ({ id, documentId, title }) => {
+			await this.runtime.knowledge.renameDocument(id, documentId, title);
 			return null;
 		},
 		"kb.search": ({ id, query, topK }) => this.runtime.knowledge.search(id, query, topK),

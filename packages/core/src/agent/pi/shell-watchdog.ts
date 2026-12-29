@@ -7,6 +7,14 @@
  */
 
 export const SHELL_TOOLS = new Set(["bash", "powershell"]);
+/** How long a shell call may stay silent before it counts as hung. */
+export const SHELL_IDLE_MS = 600_000;
+
+/** PI's `timeout` argument is in seconds and has no default; this gives every call one no longer than the limit. */
+export function limitShellTimeout(input: Record<string, unknown>, maxSeconds: number): void {
+	const asked = input.timeout;
+	input.timeout = typeof asked === "number" && asked > 0 ? Math.min(asked, maxSeconds) : maxSeconds;
+}
 
 export interface StuckCall {
 	toolCallId: string;
@@ -24,14 +32,14 @@ interface Running {
 export class ShellWatchdog {
 	private readonly onStuck: (call: StuckCall) => void;
 	private readonly checkMs: number;
-	private readonly idleMs: number;
+	private readonly idleMs: () => number;
 	private readonly running = new Map<string, Running>();
 	private timer: ReturnType<typeof setInterval> | undefined;
 
-	constructor(onStuck: (call: StuckCall) => void, checkMs = 30_000, idleMs = 600_000) {
+	constructor(onStuck: (call: StuckCall) => void, checkMs = 30_000, idleMs: number | (() => number) = SHELL_IDLE_MS) {
 		this.onStuck = onStuck;
 		this.checkMs = checkMs;
-		this.idleMs = idleMs;
+		this.idleMs = typeof idleMs === "number" ? () => idleMs : idleMs;
 	}
 
 	start(toolCallId: string, toolName: string, args: unknown): void {
@@ -67,8 +75,9 @@ export class ShellWatchdog {
 
 	private check(): void {
 		const now = Date.now();
+		const idleMs = this.idleMs();
 		for (const [toolCallId, r] of [...this.running]) {
-			if (now - r.lastChange < this.idleMs) continue;
+			if (now - r.lastChange < idleMs) continue;
 			this.running.delete(toolCallId);
 			this.onStuck({ toolCallId, toolName: r.toolName, command: r.command, idleMs: now - r.lastChange });
 		}

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPublicKey, verify } from "node:crypto";
 import { generateDeviceKey } from "../src/center-device-key.ts";
-import { type CenterDevice, DeviceLinkClient, type LinkCredentials, type SocketLike } from "../src/devices/link-client.ts";
+import { STALE_MS, WAKE_MIN_MS, type CenterDevice, DeviceLinkClient, type LinkCredentials, type SocketLike } from "../src/devices/link-client.ts";
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -39,7 +39,7 @@ const key = generateDeviceKey();
 const creds: LinkCredentials = { url: "wss://center.test/api/v1/devices/link", token: "tok", sid: "sid-self", key };
 const dev = (id: string, extra: Partial<CenterDevice> = {}): CenterDevice => ({ id, name: id, platform: "win32", appVersion: "1", lastSeenAt: "2026-01-01T00:00:00.000Z", publicKey: null, online: true, open: true, ...extra });
 
-function setup(opts: { credentials?: () => Promise<LinkCredentials | undefined> } = {}) {
+function setup(opts: { credentials?: (fresh?: boolean) => Promise<LinkCredentials | undefined> } = {}) {
 	const sockets: FakeSocket[] = [];
 	let changes = 0;
 	const presence: CenterDevice[] = [];
@@ -214,9 +214,10 @@ describe("DeviceLinkClient", () => {
 		expect(sockets).toHaveLength(1);
 	});
 
-	it("after 4001 tries once more five minutes later, then stays refused", async () => {
+	it("after 4001 tries again every five minutes, asking for a fresh token", async () => {
 		vi.useFakeTimers();
-		const { client, sockets } = setup();
+		const asked: (boolean | undefined)[] = [];
+		const { client, sockets } = setup({ credentials: async (fresh) => (asked.push(fresh), creds) });
 		client.start();
 		await flush();
 		sockets[0]!.serverClose(4001);
@@ -225,8 +226,41 @@ describe("DeviceLinkClient", () => {
 		await vi.advanceTimersByTimeAsync(2);
 		expect(sockets).toHaveLength(2);
 		sockets[1]!.serverClose(4001);
-		await vi.advanceTimersByTimeAsync(3_600_000);
+		await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
 		expect(sockets).toHaveLength(2);
+		await vi.advanceTimersByTimeAsync(2);
+		expect(sockets).toHaveLength(3);
+		expect(asked).toEqual([false, true, true]);
+		client.stop();
+	});
+
+	it("wake cuts the backoff short and replaces a link that went quiet", async () => {
+		vi.useFakeTimers();
+		const { client, sockets } = setup();
+		client.start();
+		await flush();
+		for (let i = 0; i < 5; i++) {
+			sockets.at(-1)!.serverClose(1006);
+			await vi.advanceTimersByTimeAsync(30_000);
+		}
+		const before = sockets.length;
+		sockets.at(-1)!.serverClose(1006);
+		await vi.advanceTimersByTimeAsync(WAKE_MIN_MS);
+		expect(sockets).toHaveLength(before);
+		client.wake();
+		await flush();
+		expect(sockets).toHaveLength(before + 1);
+
+		const s = sockets.at(-1)!;
+		s.open();
+		s.deliver({ t: "welcome", self: "sid-self", devices: [] });
+		client.wake();
+		expect(s.closed).toBe(false);
+		await vi.advanceTimersByTimeAsync(STALE_MS + 1);
+		client.wake();
+		await flush();
+		expect(s.closed).toBe(true);
+		expect(sockets).toHaveLength(before + 2);
 		client.stop();
 	});
 

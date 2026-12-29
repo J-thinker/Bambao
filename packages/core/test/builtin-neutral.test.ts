@@ -65,7 +65,7 @@ const knowledge: BambaoPlugin = { name: "knowledge", version: "0.1.0", setup: (c
 /** Every plugin migrated in P2-c and the tools it must register. */
 const MIGRATED: { plugin: BambaoPlugin; tools: string[] }[] = [
 	{ plugin: memory, tools: ["memory_save", "memory_search", "memory_forget"] },
-	{ plugin: knowledge, tools: ["knowledge_search"] },
+	{ plugin: knowledge, tools: ["knowledge_search", "knowledge_list"] },
 	{ plugin: connectors, tools: ["connector_list", "connector_describe", "connector_call"] },
 	{ plugin: workbench, tools: [OPEN_FILE_TOOL] },
 	{ plugin: todos, tools: [TODO_TOOL] },

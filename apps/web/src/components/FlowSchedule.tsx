@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { useState } from "react";
-import type { AutomationSchedule } from "@bambao/protocol";
+import type { BasicSchedule } from "@bambao/protocol";
 import { defineMessages, useT } from "../lib/i18n.ts";
 import type { Flow } from "@bambao/protocol";
 import { LocationField } from "./FlowLocation.tsx";
@@ -51,13 +51,13 @@ const M = defineMessages({
 });
 
 export interface ScheduleValue {
-	schedule?: AutomationSchedule;
+	schedule?: BasicSchedule;
 	scheduleEnabled?: boolean;
 	scheduleInput?: string;
 	scheduleWorkspaceId?: string;
 }
 
-export function describeSchedule(s: AutomationSchedule | undefined, lang: "zh" | "en"): string {
+export function describeSchedule(s: BasicSchedule | undefined, lang: "zh" | "en"): string {
 	if (!s) return "";
 	if (s.type === "interval") return lang === "zh" ? (s.minutes % 60 === 0 ? `每 ${s.minutes / 60} 小时` : `每 ${s.minutes} 分钟`) : s.minutes % 60 === 0 ? `Every ${s.minutes / 60} h` : `Every ${s.minutes} min`;
 	if (s.type === "calendar") return lang === "zh" ? (s.unit === "year" ? `每 ${s.every} 年` : `每 ${s.every} 个月`) : `Every ${s.every} ${s.unit}${s.every === 1 ? "" : "s"}`;

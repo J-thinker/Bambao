@@ -1,9 +1,10 @@
 import { DownloadButton } from "./FileDownloadButton.tsx";
 import clsx from "clsx";
-import { Check, Copy, ExternalLink, Eye, FileDiff, FileText, FolderTree, Globe, LoaderCircle, MessageCircleQuestion, PanelRightClose, RefreshCw, SquareTerminal, X } from "lucide-react";
+import { Check, Copy, ExternalLink, Eye, FileDiff, FileText, FolderTree, Globe, LoaderCircle, MessageCircleQuestion, PanelRightClose, Pencil, RefreshCw, SquareTerminal, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { htmlViewUrl, previewInBrowser } from "../lib/download.ts";
 import { copyToClipboard } from "../lib/clipboard.ts";
+import { confirmDialog } from "../lib/dialogs.ts";
 import { usePanelWidth } from "../lib/panelWidth.ts";
 import { useIsMobile } from "../lib/viewport.ts";
 import { ResizeHandle } from "./ResizeHandle.tsx";
@@ -41,6 +42,12 @@ const M = defineMessages({
 		preview: "渲染预览",
 		source: "源码",
 		openBrowser: "在浏览器中打开",
+		edit: "编辑",
+		save: "保存",
+		cancelEdit: "取消",
+		discard: "放弃未保存的修改？",
+		discardConfirm: "放弃",
+		saved: "已保存",
 	},
 	en: {
 		title: "Viewer",
@@ -60,6 +67,12 @@ const M = defineMessages({
 		preview: "Preview",
 		source: "Source",
 		openBrowser: "Open in browser",
+		edit: "Edit",
+		save: "Save",
+		cancelEdit: "Cancel",
+		discard: "Discard your unsaved changes?",
+		discardConfirm: "Discard",
+		saved: "Saved",
 	},
 });
 
@@ -179,8 +192,26 @@ function HtmlFrame({ path, name, text }: { path: string; name: string; text: str
 
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
+/** `base` is the file as it was read, `text` what the editor holds (line feeds only). */
+interface Draft {
+	base: string;
+	text: string;
+}
+/** Unsaved edits, kept while the app runs so that looking at another file does not lose them. */
+const drafts = new Map<string, Draft>();
+const toLf = (s: string) => s.replace(/\r\n/g, "\n");
+
 function FileView({ tab }: { tab: Extract<WorkbenchTab, { kind: "file" }> }) {
 	const t = useT(M);
+	const draftKey = `${tab.cwd}\n${tab.path}`;
+	const [draft, setDraftState] = useState<Draft | null>(() => drafts.get(draftKey) ?? null);
+	const [saving, setSaving] = useState(false);
+	const canSave = useStore((s) => s.plugins.some((p) => p.name === "folder" && p.status === "loaded"));
+	const setDraft = (next: Draft | null) => {
+		if (next) drafts.set(draftKey, next);
+		else drafts.delete(draftKey);
+		setDraftState(next);
+	};
 	const [file, setFile] = useState<WorkbenchFile | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
@@ -224,6 +255,26 @@ function FileView({ tab }: { tab: Extract<WorkbenchTab, { kind: "file" }> }) {
 	const lines = useMemo(() => (file?.kind === "text" ? (file.text ?? "").split("\n") : []), [file]);
 	const isMd = file?.language === "markdown";
 	const isHtml = file?.language === "html";
+	// A cut-off file would be saved cut off, and one that is not UTF-8 would be saved garbled.
+	const editable = canSave && file?.kind === "text" && !file.truncated && !file.text?.includes("\uFFFD");
+	const save = async () => {
+		if (!draft || saving) return;
+		const text = draft.base.includes("\r\n") ? draft.text.replace(/\n/g, "\r\n") : draft.text;
+		setSaving(true);
+		const res = await pluginCall("folder", "write", { cwd: tab.cwd, path: file?.path ?? tab.path, base: draft.base, text });
+		setSaving(false);
+		// A failure has shown its reason already; the draft stays.
+		if (!res) return;
+		if (file) setFile({ ...file, text });
+		setDraft(null);
+		toast(t("saved"));
+		void load();
+	};
+	const cancelEdit = async () => {
+		if (draft && draft.text !== toLf(draft.base) && !(await confirmDialog(t("discard"), { danger: true, confirmLabel: t("discardConfirm") }))) return;
+		setDraft(null);
+		void load();
+	};
 	// Coloured lines, same count as `lines`; null shows the text plain (unknown language, or too big to colour quickly).
 	const colored = useMemo(() => {
 		if (file?.kind !== "text") return null;
@@ -236,83 +287,123 @@ function FileView({ tab }: { tab: Extract<WorkbenchTab, { kind: "file" }> }) {
 				<span className="min-w-0 flex-1 truncate font-mono text-ink-400" title={file?.path ?? tab.path}>
 					{file?.path ?? tab.path}
 				</span>
-				<DownloadButton path={file?.path ?? tab.path} className="max-md:size-8" />
-				{isHtml && (
-					<button type="button" onClick={() => void previewInBrowser(file?.path ?? tab.path)} className="flex items-center gap-1 rounded px-1.5 py-0.5 text-ink-400 hover:bg-ink-800 hover:text-ink-100">
-						<ExternalLink className="size-3.5" />
-						{t("openBrowser")}
-					</button>
+				{draft ? (
+					<>
+						<button type="button" onClick={() => void save()} disabled={saving || draft.text === toLf(draft.base)} className="flex items-center gap-1 rounded px-1.5 py-0.5 text-ink-100 hover:bg-ink-800 disabled:opacity-40">
+							<Check className="size-3.5" />
+							{t("save")}
+						</button>
+						<button type="button" onClick={() => void cancelEdit()} className="flex items-center gap-1 rounded px-1.5 py-0.5 text-ink-400 hover:bg-ink-800 hover:text-ink-100">
+							<X className="size-3.5" />
+							{t("cancelEdit")}
+						</button>
+					</>
+				) : (
+					<>
+						{editable && (
+							<button type="button" onClick={() => setDraft({ base: file.text ?? "", text: toLf(file.text ?? "") })} className="flex items-center gap-1 rounded px-1.5 py-0.5 text-ink-400 hover:bg-ink-800 hover:text-ink-100">
+								<Pencil className="size-3.5" />
+								{t("edit")}
+							</button>
+						)}
+						<DownloadButton path={file?.path ?? tab.path} className="max-md:size-8" />
+						{isHtml && (
+							<button type="button" onClick={() => void previewInBrowser(file?.path ?? tab.path)} className="flex items-center gap-1 rounded px-1.5 py-0.5 text-ink-400 hover:bg-ink-800 hover:text-ink-100">
+								<ExternalLink className="size-3.5" />
+								{t("openBrowser")}
+							</button>
+						)}
+						{(isMd || isHtml) && (
+							<button type="button" onClick={() => setRendered(!rendered)} className="flex items-center gap-1 rounded px-1.5 py-0.5 text-ink-400 hover:bg-ink-800 hover:text-ink-100">
+								<Eye className="size-3.5" />
+								{rendered ? t("source") : t("preview")}
+							</button>
+						)}
+						{file?.kind === "text" && (
+							<button
+								type="button"
+								onClick={() =>
+									void copyToClipboard(file.text ?? "").then(
+										() => {
+											setCopied(true);
+											setTimeout(() => setCopied(false), 1500);
+										},
+										(err) => toast(err instanceof Error ? err.message : String(err), "error"),
+									)
+								}
+								className="grid size-6 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-ink-100"
+								title={t("copy")}
+							>
+								{copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+							</button>
+						)}
+						<button type="button" onClick={() => void load()} className="grid size-6 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-ink-100" title={t("refresh")}>
+							<RefreshCw className={clsx("size-3.5", loading && "animate-spin")} />
+						</button>
+					</>
 				)}
-				{(isMd || isHtml) && (
-					<button type="button" onClick={() => setRendered(!rendered)} className="flex items-center gap-1 rounded px-1.5 py-0.5 text-ink-400 hover:bg-ink-800 hover:text-ink-100">
-						<Eye className="size-3.5" />
-						{rendered ? t("source") : t("preview")}
-					</button>
-				)}
-				{file?.kind === "text" && (
-					<button
-						type="button"
-						onClick={() =>
-							void copyToClipboard(file.text ?? "").then(
-								() => {
-									setCopied(true);
-									setTimeout(() => setCopied(false), 1500);
-								},
-								(err) => toast(err instanceof Error ? err.message : String(err), "error"),
-							)
-						}
-						className="grid size-6 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-ink-100"
-						title={t("copy")}
-					>
-						{copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-					</button>
-				)}
-				<button type="button" onClick={() => void load()} className="grid size-6 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-ink-100" title={t("refresh")}>
-					<RefreshCw className={clsx("size-3.5", loading && "animate-spin")} />
-				</button>
 			</div>
 			<div className="min-h-0 flex-1 overflow-auto">
-				{!file && loading && (
-					<div className="grid h-full place-items-center text-ink-500">
-						<LoaderCircle className="size-5 animate-spin" />
-					</div>
+				{draft ? (
+					<textarea
+						autoFocus
+						value={draft.text}
+						spellCheck={false}
+						aria-label={t("edit")}
+						onChange={(e) => setDraft({ ...draft, text: e.target.value })}
+						onKeyDown={(e) => {
+							if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+								e.preventDefault();
+								void save();
+							}
+						}}
+						className="block size-full resize-none bg-transparent px-3 py-2 font-mono text-xs leading-5 text-ink-100 outline-none"
+					/>
+				) : (
+					<>
+						{!file && loading && (
+							<div className="grid h-full place-items-center text-ink-500">
+								<LoaderCircle className="size-5 animate-spin" />
+							</div>
+						)}
+						{!file && error && <p className="p-4 text-sm text-ink-500">{error}</p>}
+						{(file?.kind === "binary" || file?.kind === "tooLarge") && (
+							<Suspense fallback={<LoaderCircle className="m-4 size-5 animate-spin text-ink-500" />}>
+								<DocumentPreview path={tab.path} name={file.name} refreshKey={reloads} />
+							</Suspense>
+						)}
+						{file?.kind === "image" && file.dataUrl && (
+							<div className="grid min-h-full place-items-center bg-ink-950 p-3">
+								<img src={file.dataUrl} alt={file.name} className="max-h-full max-w-full object-contain" />
+							</div>
+						)}
+						{file?.kind === "text" && isMd && rendered && (
+							<div className="p-4">
+								<Markdown text={file.text ?? ""} />
+							</div>
+						)}
+						{file?.kind === "text" && isHtml && rendered && (
+							<HtmlFrame key={reloads} path={file.path ?? tab.path} name={file.name} text={file.text ?? ""} />
+						)}
+						{file?.kind === "text" && !((isMd || isHtml) && rendered) && (
+							<table className={clsx("code-view w-full border-collapse font-mono text-xs leading-5", colored && "hljs")}>
+								<tbody>
+									{lines.map((line, i) => (
+										<tr key={i} ref={tab.line === i + 1 ? lineRef : undefined} className={clsx(tab.line === i + 1 && "bg-ember-500/15")}>
+											<td className="w-10 select-none px-2 text-right align-top text-ink-600">{i + 1}</td>
+											{colored ? (
+												<td className="whitespace-pre-wrap break-all pr-3" dangerouslySetInnerHTML={{ __html: colored[i] || " " }} />
+											) : (
+												<td className="whitespace-pre-wrap break-all pr-3 text-ink-200">{line || " "}</td>
+											)}
+										</tr>
+									))}
+								</tbody>
+							</table>
+						)}
+						{file?.truncated && <p className="border-t hairline px-3 py-1.5 text-xs text-ink-500">{t("truncated")}</p>}
+					</>
 				)}
-				{!file && error && <p className="p-4 text-sm text-ink-500">{error}</p>}
-				{(file?.kind === "binary" || file?.kind === "tooLarge") && (
-					<Suspense fallback={<LoaderCircle className="m-4 size-5 animate-spin text-ink-500" />}>
-						<DocumentPreview path={tab.path} name={file.name} refreshKey={reloads} />
-					</Suspense>
-				)}
-				{file?.kind === "image" && file.dataUrl && (
-					<div className="grid min-h-full place-items-center bg-ink-950 p-3">
-						<img src={file.dataUrl} alt={file.name} className="max-h-full max-w-full object-contain" />
-					</div>
-				)}
-				{file?.kind === "text" && isMd && rendered && (
-					<div className="p-4">
-						<Markdown text={file.text ?? ""} />
-					</div>
-				)}
-				{file?.kind === "text" && isHtml && rendered && (
-					<HtmlFrame key={reloads} path={file.path ?? tab.path} name={file.name} text={file.text ?? ""} />
-				)}
-				{file?.kind === "text" && !((isMd || isHtml) && rendered) && (
-					<table className={clsx("code-view w-full border-collapse font-mono text-xs leading-5", colored && "hljs")}>
-						<tbody>
-							{lines.map((line, i) => (
-								<tr key={i} ref={tab.line === i + 1 ? lineRef : undefined} className={clsx(tab.line === i + 1 && "bg-ember-500/15")}>
-									<td className="w-10 select-none px-2 text-right align-top text-ink-600">{i + 1}</td>
-									{colored ? (
-										<td className="whitespace-pre-wrap break-all pr-3" dangerouslySetInnerHTML={{ __html: colored[i] || " " }} />
-									) : (
-										<td className="whitespace-pre-wrap break-all pr-3 text-ink-200">{line || " "}</td>
-									)}
-								</tr>
-							))}
-						</tbody>
-					</table>
-				)}
-				{file?.truncated && <p className="border-t hairline px-3 py-1.5 text-xs text-ink-500">{t("truncated")}</p>}
 			</div>
 		</div>
 	);

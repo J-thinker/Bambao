@@ -38,7 +38,7 @@ import { buildFreehandReport, isFreehandTidy } from "./freehand-report.ts";
 import { FREEHAND_TIDY_ENTRY } from "./freehand-tidy.ts";
 import { isQuotaExhaustedError } from "./subscription-quota.ts";
 import { consoleLog, type PiLog } from "./log.ts";
-import { ShellWatchdog, type StuckCall } from "./shell-watchdog.ts";
+import { SHELL_IDLE_MS, ShellWatchdog, type StuckCall } from "./shell-watchdog.ts";
 import { contextBreakdown, estimateTokens, hasReportedUsage, lastReply } from "./tokens.ts";
 
 /** How many times in a row a hung shell command may be recovered without the user typing anything. */
@@ -75,7 +75,7 @@ export interface PiSessionOptions {
 	failover?: (provider: string) => Promise<SubscriptionAccount | undefined>;
 }
 
-const ALL_POLICY_KEYS: readonly LaunchPolicyKey[] = ["autoCompaction", "compactPercent", "mode", "veil", "skills", "mcp"];
+const ALL_POLICY_KEYS: readonly LaunchPolicyKey[] = ["autoCompaction", "compactPercent", "mode", "veil", "skills", "mcp", "toolTimeout"];
 
 type Entry = { entryId: string; message: ChatMessage };
 
@@ -162,7 +162,12 @@ export class PiRuntimeSession implements RuntimeSession {
 	private readonly unsubscribe: () => void;
 	private disposed = false;
 	/** Probe for shell calls with no output change for 10 minutes (checked every 30s): aborts the turn. */
-	private readonly shellWatchdog = new ShellWatchdog((call) => void this.recoverStuckShell(call));
+	private readonly shellWatchdog = new ShellWatchdog(
+		(call) => void this.recoverStuckShell(call),
+		30_000,
+		// A limit longer than the idle probe means the user expects silent commands to run that long.
+		() => Math.max(SHELL_IDLE_MS, (this.opts.gate.toolTimeoutMinutes ?? 0) * 60_000),
+	);
 	/** Consecutive automatic resumes after a stuck shell command; reset by any user prompt. */
 	private autoResumes = 0;
 	/** A failover is being tried, so a burst of failed retries does not switch several times. */

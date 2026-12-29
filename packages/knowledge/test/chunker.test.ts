@@ -30,3 +30,19 @@ describe("chunkText", () => {
 		expect(chunks.length).toBeGreaterThan(1);
 	});
 });
+
+describe("chunkText on regulations", () => {
+	const clause = (n: string, sentences: number) => `第${n}条　${Array.from({ length: sentences }, (_, i) => `纳税人应当按照第${i}项规定申报。`).join("")}`;
+
+	it("starts chunks at clause boundaries, without the end of the clause before", () => {
+		const text = [clause("一", 4), clause("二", 4), clause("三", 4)].join("\n");
+		const chunks = chunkText(text, { size: 100, overlap: 30 });
+		expect(chunks.map((c) => c.slice(0, 3))).toEqual(["第一条", "第二条", "第三条"]);
+	});
+
+	it("repeats whole sentences only, never the middle of one", () => {
+		const chunks = chunkText(clause("一", 20), { size: 100, overlap: 30 });
+		expect(chunks.length).toBeGreaterThan(1);
+		for (const c of chunks.slice(1)) expect(c.startsWith("纳税人")).toBe(true);
+	});
+});

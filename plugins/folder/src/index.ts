@@ -1,4 +1,4 @@
-import { mkdir, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { definePlugin } from "@bambao/plugin-sdk";
 import type { FolderEntry, FolderListing } from "@bambao/protocol";
@@ -6,6 +6,8 @@ import { type GrepHit, grepFiles } from "./grep.ts";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const MAX_ENTRIES = 2000;
+/** The viewer shows this much of a text file; a larger one would be cut short by saving it. */
+const MAX_EDIT = 1024 * 1024;
 /** Heavy or generated folders are listed but flagged, so the UI can dim them like Claude Desktop does. */
 const norm = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
 
@@ -39,21 +41,20 @@ export default definePlugin({
 	// Only adds a title-bar button and a viewer tab; nothing depends on it.
 	optional: true,
 	setup(ctx) {
-		/** The real path of the session's folder, if it lies inside a workspace the app knows; clients may not name any other. */
+		/** Whether `real` lies in a folder the app itself knows. What a client names never counts by itself. */
+		const known = async (real: string): Promise<boolean> => {
+			for (const r of [...(await ctx.folders()), ctx.cwd]) {
+				// A folder that no longer exists contains nothing.
+				const root = await realpath(r).catch(() => undefined);
+				if (root && inside(real, root)) return true;
+			}
+			return false;
+		};
+
+		/** The real path of the session's folder, if it is one the app knows; clients may not name any other. */
 		const allowedRoot = async (p: Record<string, unknown>): Promise<string | undefined> => {
-			const cwd = str(p.cwd) || ctx.cwd;
-			const roots = [...(await ctx.workspaces()).map((w) => w.path), ctx.cwd, cwd];
-			let root: string;
-			try {
-				root = await realpath(cwd);
-			} catch {
-				return undefined;
-			}
-			for (const r of roots) {
-				const real = await realpath(r).catch(() => undefined);
-				if (real && inside(root, real)) return root;
-			}
-			return undefined;
+			const root = await realpath(str(p.cwd) || ctx.cwd).catch(() => undefined);
+			return root && (await known(root)) ? root : undefined;
 		};
 
 		/** A new name for an entry: one path segment, nothing that climbs out of its folder. */
@@ -107,6 +108,26 @@ export default definePlugin({
 			return { ok: true };
 		});
 
+		/** Save an edited text file. `base` is the text the edit started from: a file changed since then is left alone. */
+		ctx.rpc("write", async (p): Promise<{ ok: true }> => {
+			if (typeof p.text !== "string") throw new Error("缺少文件内容");
+			const { root, target } = await writable(p, str(p.path), true);
+			// A link may point outside the folder, and writing follows it.
+			const real = await realpath(target);
+			if (!inside(real, root)) throw new Error("路径不在当前文件夹内");
+			const info = await stat(real);
+			if (!info.isFile() || info.size > MAX_EDIT) throw new Error("只能编辑 1 MB 以内的文本文件");
+			let current: string;
+			try {
+				current = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readFile(real));
+			} catch {
+				throw new Error("文件不是 UTF-8 编码，无法在这里编辑");
+			}
+			if (current !== str(p.base)) throw new Error("文件在打开后被改动过，没有保存。请取消编辑后重新打开");
+			await writeFile(real, p.text, "utf8");
+			return { ok: true };
+		});
+
 		/** Text search inside the files of the session's folder (the file tree's `?` mode). */
 		ctx.rpc("grep", async (p): Promise<{ hits: GrepHit[] }> => {
 			const root = await allowedRoot(p);
@@ -152,9 +173,7 @@ export default definePlugin({
 
 		/** Paths come from clients: only folders the app already knows (workspaces, host cwd, the session's cwd) may be listed. */
 		ctx.rpc("list", async (p): Promise<FolderListing> => {
-			const cwd = str(p.cwd) || ctx.cwd;
-			const roots = [...(await ctx.workspaces()).map((w) => w.path), ctx.cwd, cwd];
-			const target = resolve(cwd, str(p.path) || ".");
+			const target = resolve(str(p.cwd) || ctx.cwd, str(p.path) || ".");
 			if (target.includes("\0")) throw new Error("路径无效");
 			let real: string;
 			try {
@@ -162,18 +181,7 @@ export default definePlugin({
 			} catch {
 				throw new Error(`文件夹不存在: ${target}`);
 			}
-			let allowed = false;
-			for (const r of roots) {
-				try {
-					if (inside(real, await realpath(r))) {
-						allowed = true;
-						break;
-					}
-				} catch {
-					// A workspace that no longer exists contains nothing.
-				}
-			}
-			if (!allowed) throw new Error("只能浏览已添加工作区内的文件夹");
+			if (!(await known(real))) throw new Error("只能浏览已添加工作区内的文件夹");
 			if (!(await stat(real)).isDirectory()) throw new Error("不是文件夹");
 
 			const dirents = await readdir(real, { withFileTypes: true });

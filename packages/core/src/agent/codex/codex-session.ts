@@ -22,7 +22,7 @@ import { CodexMapper, replayThread } from "./codex-mapper.ts";
 import { windowMemory } from "../context-windows.ts";
 import type { LaunchPolicy, VeilUpstream } from "../launch-policy.ts";
 import type { PolicyApplyResult } from "../policy-coordinator.ts";
-import { policyKeys, syncSkillLinks, threadInstructions, veilUpstreamOf, withPolicyKeys } from "./codex-policy.ts";
+import { mcpTimeoutLines, policyKeys, syncSkillLinks, threadInstructions, veilUpstreamOf, withPolicyKeys } from "./codex-policy.ts";
 
 export const CODEX_CAPABILITIES: RuntimeCapabilities = {
 	steering: true,
@@ -285,9 +285,10 @@ export class CodexSession implements RuntimeSession {
 			`url = ${tomlString(busSession.url)}`,
 			`bearer_token_env_var = "BAMBAO_MCP_TOKEN"`,
 			`default_tools_approval_mode = "approve"`,
+			...mcpTimeoutLines(this.launchPolicy),
 			``,
 			...(this.peer?.url
-				? [`[mcp_servers.${PEER_MCP_SERVER}]`, `url = ${tomlString(this.peer.url)}`, `bearer_token_env_var = "BAMBAO_PEER_TOKEN"`, `default_tools_approval_mode = "approve"`, ``]
+				? [`[mcp_servers.${PEER_MCP_SERVER}]`, `url = ${tomlString(this.peer.url)}`, `bearer_token_env_var = "BAMBAO_PEER_TOKEN"`, `default_tools_approval_mode = "approve"`, ...mcpTimeoutLines(this.launchPolicy), ``]
 				: []),
 			...(await userMcpServers(services.plugins)).flatMap((s) => [
 				`[mcp_servers.${tomlString(s.name)}]`,
