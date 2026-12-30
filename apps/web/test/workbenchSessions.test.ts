@@ -53,4 +53,56 @@ describe("side panel follows the conversation", () => {
 		useStore.setState({ session: session("c") });
 		expect(useStore.getState().workbench.tabs.map((t) => t.kind)).toEqual(["folder"]);
 	});
+
+	it("returns a phone file to the tree that opened it, even with other tabs in between", () => {
+		useStore.setState({ session: session("tree"), opening: null });
+		store.openFolderTab("/p");
+		const tree = useStore.getState().workbench.tabs.find((t) => t.kind === "folder")!;
+		store.openBrowserTab();
+		store.openFolderTab("/p");
+		store.openFile("deep/x.ts", "/p", 7, tree.treeId);
+		store.closeWorkbenchTab(useStore.getState().workbench.active!);
+		expect(useStore.getState().workbench.active).toBe(tree.id);
+		expect(useStore.getState().workbench.tabs[0]).toBe(tree);
+
+		// A different root is a fresh tree, not the file's origin.
+		store.openFile("deep/x.ts", "/p", 7, tree.treeId);
+		const file = useStore.getState().workbench.active!;
+		store.openFolderTab("/q");
+		store.activateWorkbenchTab(file);
+		store.closeWorkbenchTab(file);
+		expect(useStore.getState().workbench.active).toBe("browser");
+	});
+
+	it("hands a terminal to the new conversation without sharing it with the next draft", () => {
+		useStore.setState({ session: null, opening: null });
+		store.openTerminalTab("/p");
+		const tab = useStore.getState().workbench.tabs.find((t) => t.kind === "terminal")!;
+		useStore.setState({ session: session("first") });
+		store.toggleWorkbenchPanel();
+		useStore.setState({ session: null });
+		expect(useStore.getState().workbench.tabs).toHaveLength(0);
+		store.openTerminalTab("/p");
+		expect(useStore.getState().workbench.active).not.toBe(tab.id);
+		useStore.setState({ session: session("first") });
+		expect(useStore.getState().workbench.tabs[0]).toBe(tab);
+		expect(useStore.getState().workbench.collapsed).toBe(true);
+	});
+
+	it("closes a shell even if the tab was closed before its open RPC resolved", async () => {
+		const rpc = vi.fn().mockResolvedValue({});
+		useStore.setState({ session: session("pending"), opening: null, client: { rpc } as never });
+		store.openTerminalTab("/p");
+		const id = useStore.getState().workbench.active!;
+		const shell = Promise.withResolvers<string>();
+		store.terminalIds.set(id, shell.promise);
+		store.closeWorkbenchTab(id);
+		expect(store.terminalIds.has(id)).toBe(false);
+		store.openTerminalTab("/p");
+		expect(useStore.getState().workbench.active).not.toBe(id);
+		shell.resolve("old");
+		await shell.promise;
+		expect(rpc).toHaveBeenCalledWith("plugin.call", { plugin: "terminal", method: "close", params: { id: "old" } });
+		useStore.setState({ client: null });
+	});
 });

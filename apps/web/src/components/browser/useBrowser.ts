@@ -18,7 +18,7 @@ export function browserCall<T = unknown>(method: string, params: Record<string, 
 export type FrameSink = (jpeg: Uint8Array, width: number, height: number, tab: string) => void;
 export type EventSink = (msg: Exclude<ViewMessage, { k: "state" } | { k: "frame" }>) => void;
 
-export function useBrowser(onFrame: FrameSink, onEvent: EventSink) {
+export function useBrowser(visible: boolean, onFrame: FrameSink, onEvent: EventSink) {
 	const client = useStore((s) => s.client);
 	const conn = useStore((s) => s.conn);
 	const [state, setState] = useState<BrowserState | null>(null);
@@ -30,7 +30,9 @@ export function useBrowser(onFrame: FrameSink, onEvent: EventSink) {
 	eventRef.current = onEvent;
 
 	useEffect(() => {
-		if (!client || conn !== "open") return;
+		// Keep the last frame and controls, but don't stream into a hidden pane. Rejoining
+		// a watch publishes the current state and frame without navigating the page.
+		if (!visible || !client || conn !== "open") return;
 		const off = client.onFrame((f: ServerFrame) => {
 			if (f.type !== "plugin.event" || f.plugin !== PLUGIN || f.topic !== TOPIC) return;
 			const msg = f.data as ViewMessage;
@@ -61,16 +63,16 @@ export function useBrowser(onFrame: FrameSink, onEvent: EventSink) {
 			off();
 			unwatch();
 		};
-	}, [client, conn]);
+	}, [visible, client, conn]);
 
 	// Self-heal: a running browser always has a tab on screen. If this view's copy says otherwise (it missed an
 	// update), fetch the whole state again.
 	const orphan = !!state && state.status === "running" && state.tabs.length > 0 && !state.tabs.some((t) => t.id === state.active);
 	useEffect(() => {
-		if (!orphan) return;
+		if (!visible || !orphan) return;
 		const timer = setTimeout(() => void browserCall<{ state: BrowserState }>("state").then((r) => setState(r.state), () => {}), 600);
 		return () => clearTimeout(timer);
-	}, [orphan]);
+	}, [visible, orphan]);
 
 	return { state, settings, setSettings, startError, setStartError };
 }

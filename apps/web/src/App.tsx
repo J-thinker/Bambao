@@ -108,11 +108,11 @@ function releaseVelocity(samples: Sample[], now: number): number {
 
 /**
  * The phone sidebar drawer: slides in over a fading backdrop, and stays mounted until the slide-out has finished.
- * With `enabled` it also follows the finger: swipe right from the left edge to pull it open, swipe left anywhere to push it shut.
+ * It also follows the finger: swipe right from the left edge to pull it open, swipe left anywhere to push it shut.
  * The drag drives the panel's transform and the backdrop's opacity directly (no React render per frame); on release the
  * regular CSS transition finishes the slide.
  */
-function MobileDrawer({ enabled, open, onOpen, onClose, children }: { enabled: boolean; open: boolean; onOpen: () => void; onClose: () => void; children: ReactNode }) {
+function MobileDrawer({ open, onOpen, onClose, children }: { open: boolean; onOpen: () => void; onClose: () => void; children: ReactNode }) {
 	const [mounted, setMounted] = useState(open);
 	const [shown, setShown] = useState(open);
 	/** Mounted only because a finger is pulling the drawer out (or it is sliding back after an aborted pull). */
@@ -124,12 +124,11 @@ function MobileDrawer({ enabled, open, onOpen, onClose, children }: { enabled: b
 	const peekTimer = useRef<number | undefined>(undefined);
 	/** Latest drag paint values so the very first render after `setPeek(true)` lands under the finger immediately. */
 	const dragPaint = useRef<{ transform: string; opacity: number } | null>(null);
-	// Latest props for the window listeners, which are bound once per `enabled`.
+	// Latest props for the window listeners, which are bound once.
 	const live = useRef({ open, onOpen, onClose });
 	live.current = { open, onOpen, onClose };
 
 	useEffect(() => {
-		if (!enabled) return;
 		let g: Gesture = IDLE;
 
 		const paint = (transform: string, opacity: number) => {
@@ -248,7 +247,7 @@ function MobileDrawer({ enabled, open, onOpen, onClose, children }: { enabled: b
 				settle(kind, false);
 			}
 		};
-	}, [enabled]);
+	}, []);
 	useEffect(() => () => window.clearTimeout(peekTimer.current), []);
 
 	useEffect(() => {
@@ -547,6 +546,14 @@ export function App() {
 	// Phones keep one bar across the top and the sidebar slides over what is below it.
 	const split = !detachedChat && !isMobile && sidebar;
 	const toggle = () => setSidebar((v) => !v);
+	const navigation = (
+		<>
+			<SidebarHeader onToggleSidebar={toggle} />
+			<div className="flex min-h-0 flex-1">
+				<Sidebar target={target} onDisconnect={() => setTarget(null)} />
+			</div>
+		</>
+	);
 	const page = (
 		<>
 			<main className="relative flex min-w-0 flex-1 flex-col">
@@ -567,7 +574,7 @@ export function App() {
 				)}
 			</main>
 			{/* The groups page is not a workspace conversation: keep the file viewer, leave the chat's other side panels behind. */}
-			{view !== "focus" && <WorkbenchPanel />}
+			<WorkbenchPanel />
 			{view !== "focus" && view !== "groups" && view !== "studio" && (
 				<>
 					<SubagentPanel />
@@ -577,39 +584,27 @@ export function App() {
 		</>
 	);
 	return (
-		<div className={split ? "forge-bg flex h-full" : "forge-bg flex h-full flex-col"}>
+		<div className="forge-bg flex h-full">
 			{!detachedChat && <><MainSync /><PetLauncher /></>}
-			{split ? (
-				<>
-					<div className="relative flex shrink-0 animate-slide-in flex-col" style={{ width: sb.width ?? DEFAULT_SIDEBAR_WIDTH }}>
-						<SidebarHeader onToggleSidebar={toggle} />
-						<div className="flex min-h-0 flex-1">
-							<Sidebar target={target} onDisconnect={() => setTarget(null)} />
-						</div>
-						<ResizeHandle panel={sb} />
-					</div>
-					<div className="flex min-w-0 flex-1 flex-col">
-						<TitleBar onToggleSidebar={toggle} sidebarShown />
-						<ConnectionBanner recovery={recovery} />
-						<div className="relative flex min-h-0 flex-1">{page}</div>
-					</div>
-				</>
-			) : (
-				<>
-					<TitleBar onToggleSidebar={detachedChat ? undefined : toggle} />
-					<ConnectionBanner recovery={recovery} />
-					<div className="relative flex min-h-0 flex-1">
-						{/* The phone drawer covers the whole screen height, title bar included, and brings its own header (as on the desktop). */}
-						{!detachedChat && <MobileDrawer enabled={isMobile} open={!detachedChat && sidebar && isMobile} onOpen={() => setSidebar(true)} onClose={() => setSidebar(false)}>
-							<SidebarHeader onToggleSidebar={toggle} />
-							<div className="flex min-h-0 flex-1">
-								<Sidebar target={target} onDisconnect={() => setTarget(null)} />
-							</div>
-						</MobileDrawer>}
-						{page}
-					</div>
-				</>
+			{!detachedChat && !isMobile && (
+				<div className={clsx("relative shrink-0 flex-col", split ? "flex animate-slide-in" : "hidden")} style={{ width: sb.width ?? DEFAULT_SIDEBAR_WIDTH }}>
+					{navigation}
+					<ResizeHandle panel={sb} />
+				</div>
 			)}
+			{/* Folding the sidebar must not reparent (and remount) the chat or its workbench. */}
+			<div className="flex min-w-0 flex-1 flex-col">
+				<TitleBar onToggleSidebar={detachedChat ? undefined : toggle} sidebarShown={split} />
+				<ConnectionBanner recovery={recovery} />
+				<div className="relative flex min-h-0 flex-1">
+					{!detachedChat && isMobile && (
+						<MobileDrawer open={sidebar} onOpen={() => setSidebar(true)} onClose={() => setSidebar(false)}>
+							{navigation}
+						</MobileDrawer>
+					)}
+					{page}
+				</div>
+			</div>
 			<DialogHost />
 			<CenterLoginDialog />
 			{!detachedChat && <ProfileHost />}

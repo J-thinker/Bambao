@@ -6,7 +6,8 @@ import { buildMarks, type FolderMarks, joinPath, relativeTo } from "../lib/folde
 import { confirmDialog } from "../lib/dialogs.ts";
 import { defineMessages, useT } from "../lib/i18n.ts";
 import { useChangedFiles } from "../lib/sessionChanges.ts";
-import { openFile, pluginCall, useStore } from "../lib/store.ts";
+import { openFile, pluginCall } from "../lib/store.ts";
+import { useWorkbenchLoad } from "../lib/workbenchLoad.ts";
 import { FolderResults, type ResultRow } from "./FolderResults.tsx";
 import { Collapse } from "./ui.tsx";
 
@@ -114,7 +115,7 @@ function Mark({ status, dir }: { status?: string; dir?: boolean }) {
  * Lazy file tree rooted at the session's folder, with git marks, a filter (a leading `?` searches file contents) and a
  * "changed only" list. With `preview` the chosen file shows beside the tree instead of opening in a tab of its own.
  */
-export function FolderView({ cwd, onOpenFile, preview }: { cwd: string; onOpenFile?: () => void; preview?: (path: string, line?: number) => React.ReactNode }) {
+export function FolderView({ cwd, treeId, visible, preview }: { cwd: string; treeId: number; visible: boolean; preview?: (path: string, line?: number) => React.ReactNode }) {
 	const t = useT(M);
 	const [listings, setListings] = useState<Listings>({});
 	const [open, setOpen] = useState<Set<string>>(new Set());
@@ -124,7 +125,6 @@ export function FolderView({ cwd, onOpenFile, preview }: { cwd: string; onOpenFi
 	const [onlyChanged, setOnlyChanged] = useState(false);
 	const [editing, setEditing] = useState<Editing | null>(null);
 	const [problem, setProblem] = useState("");
-	const streaming = useStore((s) => s.session?.isStreaming ?? false);
 	// The files this chat changed (the same list as the changes tab, so a worktree chat works too).
 	const changed = useChangedFiles((s) => s.files);
 	const marks = useMemo(() => buildMarks(changed), [changed]);
@@ -148,16 +148,7 @@ export function FolderView({ cwd, onOpenFile, preview }: { cwd: string; onOpenFi
 		for (const p of ["", ...open]) void load(p);
 	}, [load, open]);
 
-	useEffect(() => {
-		void load("");
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [load]);
-
-	// The agent may have created or removed files during its turn.
-	useEffect(() => {
-		if (!streaming) reload();
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [streaming]);
+	useWorkbenchLoad(visible, reload);
 
 	/** Run a file operation, then refresh the folders it touched; a failure is shown above the tree. */
 	const act = async (method: "create" | "rename" | "remove", params: Record<string, unknown>, touched: string[]) => {
@@ -237,11 +228,8 @@ export function FolderView({ cwd, onOpenFile, preview }: { cwd: string; onOpenFi
 	};
 
 	const select = (path: string, line?: number) => {
-		if (preview) setPicked({ path, line });
-		else {
-			openFile(path, cwd, line);
-			onOpenFile?.();
-		}
+		setPicked({ path, line });
+		if (!preview) openFile(path, cwd, line, treeId);
 	};
 
 	const render = (path: string, depth: number): React.ReactNode => {
