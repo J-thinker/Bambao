@@ -4,6 +4,7 @@
 import clsx from "clsx";
 import { Check, Copy, ExternalLink, Link2, RotateCw, ArrowLeft, ArrowRight, ClipboardPaste, TextSelect, ImageIcon } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { isTouchPrimary } from "../../lib/backend.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { defineMessages, useT } from "../../lib/i18n.ts";
 import type { InputEvent, ViewMessage } from "./types.ts";
@@ -52,6 +53,7 @@ export interface ViewportHandle {
 	draw(jpeg: Uint8Array, width: number, height: number): void;
 	event(msg: Exclude<ViewMessage, { k: "state" } | { k: "frame" }>): void;
 	focus(): void;
+	showKeyboard(): void;
 }
 
 const CURSORS = new Set([
@@ -62,9 +64,13 @@ const CURSORS = new Set([
 
 const modifiersOf = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
 const BUTTONS = ["left", "middle", "right", "back", "forward"] as const;
+const TAP_SLOP = 8;
+const TAP_MS = 500;
+const TAP_REPLY_MS = 1500;
 
 interface Props {
 	tab: string | null;
+	url?: string;
 	queue: InputQueue;
 	/** Input is held back (the agent is driving). */
 	locked: boolean;
@@ -78,11 +84,13 @@ interface Props {
 	canGoForward: boolean;
 }
 
-export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ tab, queue, locked, onResize, touchMode, onNavigateAction, onOpenTab, canGoBack, canGoForward }, ref) {
+export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ tab, url, queue, locked, onResize, touchMode, onNavigateAction, onOpenTab, canGoBack, canGoForward }, ref) {
 	const t = useT(M);
 	const wrap = useRef<HTMLDivElement>(null);
 	const canvas = useRef<HTMLCanvasElement>(null);
 	const typing = useRef<HTMLTextAreaElement>(null);
+	const softPointer = useRef(false);
+	const tap = useRef<{ id: number; x: number; y: number; time: number } | null>(null);
 	const layout = useRef<Layout>({ ox: 0, oy: 0, scale: 1, fw: 1, fh: 1 });
 	const size = useRef({ w: 0, h: 0, dpr: 1 });
 	const decoding = useRef(false);
@@ -146,6 +154,19 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 
 	const toContainer = (x: number, y: number) => ({ x: layout.current.ox + x * layout.current.scale, y: layout.current.oy + y * layout.current.scale });
 
+	// The remote page layout (touchMode) says nothing about the viewer's keyboard.
+	// On touch, focus the non-editable canvas until Chrome confirms a tapped editor.
+	const focusPage = useCallback(() => {
+		tap.current = null;
+		const target = locked || softPointer.current || isTouchPrimary() ? canvas.current : typing.current;
+		target?.focus({ preventScroll: true });
+	}, [locked]);
+
+	useLayoutEffect(() => {
+		tap.current = null;
+		if (locked || softPointer.current || isTouchPrimary()) typing.current?.blur();
+	}, [tab, url, locked]);
+
 	useImperativeHandle(
 		ref,
 		() => ({
@@ -160,10 +181,12 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 						setCursor(CURSORS.has(msg.cursor) ? msg.cursor : "default");
 						return;
 					case "select":
+						tap.current = null;
 						setMenu(null);
 						setSelect(msg);
 						return;
 					case "menu":
+						tap.current = null;
 						setSelect(null);
 						setMenu(msg);
 						return;
@@ -179,11 +202,16 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 					}
 				}
 			},
-			focus() {
+			focus: focusPage,
+			showKeyboard() {
+				if (locked || !tab) return;
+				tap.current = null;
+				// iOS can accept async focus without showing the keyboard. Refocus in the button's user gesture.
+				typing.current?.blur();
 				typing.current?.focus({ preventScroll: true });
 			},
 		}),
-		[decode],
+		[decode, focusPage, locked, tab],
 	);
 
 	// The panel's size is the page's size (headless): the canvas follows it at device resolution.
@@ -232,6 +260,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 		if (!c) return;
 		const onWheel = (e: WheelEvent) => {
 			e.preventDefault();
+			tap.current = null;
 			const p = pagePoint(e.clientX, e.clientY);
 			const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? size.current.h : 1;
 			send({ k: "wheel", x: p.x, y: p.y, dx: e.deltaX * unit, dy: e.deltaY * unit, modifiers: modifiersOf(e) });
@@ -243,12 +272,16 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 	const onPointerDown = (e: React.PointerEvent) => {
 		setMenu(null);
 		setSelect(null);
+		e.preventDefault();
+		softPointer.current = e.pointerType === "touch" || e.pointerType === "pen" || isTouchPrimary();
+		focusPage();
+		if (locked) return;
+		if (softPointer.current && e.isPrimary && e.button === 0) {
+			tap.current = { id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };
+		}
 		const p = pagePoint(e.clientX, e.clientY);
 		const r = wrap.current?.getBoundingClientRect();
-		if (r) setCaret({ x: e.clientX - r.left, y: e.clientY - r.top });
-		// Keyboard input goes through the hidden textarea; keep the focus there rather than on the canvas.
-		e.preventDefault();
-		typing.current?.focus({ preventScroll: true });
+		if (r) setCaret(softPointer.current ? { x: 0, y: 0 } : { x: e.clientX - r.left, y: e.clientY - r.top });
 		if (e.pointerType === "touch" && touchMode) {
 			canvas.current?.setPointerCapture(e.pointerId);
 			const used = new Set([...fingers.current.values()].map((f) => f.slot));
@@ -276,6 +309,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 	};
 
 	const onPointerMove = (e: React.PointerEvent) => {
+		const start = tap.current;
+		if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > TAP_SLOP) tap.current = null;
 		const p = pagePoint(e.clientX, e.clientY);
 		const finger = fingers.current.get(e.pointerId);
 		if (e.pointerType === "touch" && finger) {
@@ -286,7 +321,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 		}
 		const tt = touch.current;
 		if (e.pointerType === "touch" && tt && tt.id === e.pointerId) {
-			if (!tt.scrolling && Math.hypot(e.clientX - tt.x, e.clientY - tt.y) > 8) tt.scrolling = true;
+			if (!tt.scrolling && Math.hypot(e.clientX - tt.x, e.clientY - tt.y) > TAP_SLOP) tt.scrolling = true;
 			if (tt.scrolling) {
 				send({ k: "wheel", x: p.x, y: p.y, dx: (tt.lastX - e.clientX) / layout.current.scale, dy: (tt.lastY - e.clientY) / layout.current.scale });
 				tt.lastX = e.clientX;
@@ -297,7 +332,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 		send({ k: "mouse", type: "mouseMoved", x: p.x, y: p.y, button: e.buttons & 1 ? "left" : e.buttons & 2 ? "right" : "none", buttons: e.buttons, modifiers: modifiersOf(e) });
 	};
 
-	const onPointerUp = (e: React.PointerEvent) => {
+	const sendPointerUp = (e: React.PointerEvent) => {
 		const p = pagePoint(e.clientX, e.clientY);
 		if (e.pointerType === "touch" && fingers.current.has(e.pointerId)) {
 			fingers.current.delete(e.pointerId);
@@ -317,7 +352,21 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 		send({ k: "mouse", type: "mouseReleased", x: p.x, y: p.y, button: BUTTONS[e.button] ?? "left", buttons: e.buttons, clickCount: clicks.current.count, modifiers: modifiersOf(e) });
 	};
 
-	const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+	const onPointerUp = (e: React.PointerEvent) => {
+		sendPointerUp(e);
+		const start = tap.current;
+		if (!start || locked || !tab || start.id !== e.pointerId || e.timeStamp - start.time > TAP_MS || Math.hypot(e.clientX - start.x, e.clientY - start.y) > TAP_SLOP) return;
+		const released = performance.now();
+		void queue.finishTap().then((editable) => {
+			// Ignore replies overtaken by a new gesture, menu, navigation, or focus change.
+			if (tap.current !== start) return;
+			tap.current = null;
+			if (!editable || performance.now() - released > TAP_REPLY_MS || document.hidden || document.activeElement !== canvas.current) return;
+			typing.current?.focus({ preventScroll: true });
+		});
+	};
+
+	const onKeyDown = (e: React.KeyboardEvent) => {
 		if (composing.current || e.nativeEvent.isComposing || e.key === "Process" || e.keyCode === 229) return;
 		const accel = e.ctrlKey || e.metaKey;
 		// Paste arrives as a paste event with the user's clipboard; the key itself would paste the page's own.
@@ -330,7 +379,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 		send({ k: "key", type: text ? "keyDown" : "rawKeyDown", key: e.key, code: e.code, keyCode: e.keyCode, ...(text ? { text } : {}), modifiers: modifiersOf(e), location: e.location, repeat: e.repeat });
 	};
 
-	const onKeyUp = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+	const onKeyUp = (e: React.KeyboardEvent) => {
 		if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
 		if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return;
 		send({ k: "key", type: "keyUp", key: e.key, code: e.code, keyCode: e.keyCode, modifiers: modifiersOf(e), location: e.location });
@@ -338,6 +387,12 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 
 	const clearTyping = () => {
 		if (typing.current) typing.current.value = "";
+	};
+
+	const onPaste = (e: React.ClipboardEvent) => {
+		e.preventDefault();
+		const text = e.clipboardData.getData("text/plain");
+		if (text) send({ k: "text", text });
 	};
 
 	const pasteText = async () => {
@@ -354,19 +409,25 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 	const close = () => {
 		setMenu(null);
 		setSelect(null);
-		typing.current?.focus({ preventScroll: true });
+		focusPage();
 	};
 
 	return (
 		<div ref={wrap} className={clsx("browser-viewport absolute inset-0 overflow-hidden", focused && "is-focused")}>
 			<canvas
 				ref={canvas}
-				className="absolute inset-0 h-full w-full touch-none select-none"
+				tabIndex={-1}
+				className="absolute inset-0 h-full w-full touch-none select-none outline-none"
 				style={{ cursor: locked ? "not-allowed" : cursor }}
+				onBlur={() => (tap.current = null)}
+				onKeyDown={onKeyDown}
+				onKeyUp={onKeyUp}
+				onPaste={onPaste}
 				onPointerDown={onPointerDown}
 				onPointerMove={onPointerMove}
 				onPointerUp={onPointerUp}
 				onPointerCancel={(e) => {
+					tap.current = null;
 					touch.current = null;
 					if (fingers.current.delete(e.pointerId) && fingers.current.size === 0) send({ k: "touch", type: "touchCancel", points: [] });
 				}}
@@ -375,6 +436,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 			/>
 			<textarea
 				ref={typing}
+				tabIndex={isTouchPrimary() ? -1 : undefined}
 				aria-label="page input"
 				autoCapitalize="off"
 				autoComplete="off"
@@ -400,11 +462,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 					send({ k: "text", text: el.value });
 					clearTyping();
 				}}
-				onPaste={(e) => {
-					e.preventDefault();
-					const text = e.clipboardData.getData("text/plain");
-					if (text) send({ k: "text", text });
-				}}
+				onPaste={onPaste}
 			/>
 
 			{ripples.map((r) => (

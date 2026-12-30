@@ -1,6 +1,6 @@
 // Runs in an isolated world of every page (pages cannot see it). It reports what a streamed picture cannot show:
-// the mouse cursor, native <select> popups and the context menu (headless Chromium draws neither), and copied text
-// (so the user's own clipboard gets it). Messages go out through a CDP binding that only this world has.
+// the mouse cursor, text input targets, native <select> popups, the context menu and copied text. Messages go out
+// through a CDP binding that only this world has.
 
 export const WORLD = "bambao";
 export const BINDING = "__prometheusBridge";
@@ -10,6 +10,26 @@ export const PAGE_SCRIPT = `(() => {
 	window.__prometheusInstalled = true;
 	const send = (msg) => { try { window.${BINDING}(JSON.stringify(msg)); } catch {} };
 	const top = window === window.top;
+
+	// Only a real click on a writable text control can request the viewer's keyboard. Focus alone is not
+	// enough: autofocus and pages that retain focus when tapping elsewhere must not summon it.
+	const textTypes = new Set(["text", "search", "tel", "url", "email", "password", "number"]);
+	const wantsKeyboard = (target) => {
+		if (!(target instanceof Element) || !target.isConnected) return false;
+		const active = target.getRootNode().activeElement;
+		if (!active || active.inputMode === "none" || active.matches(":disabled, [readonly]")) return false;
+		if (active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && textTypes.has(active.type))) {
+			return active === target || target.closest("label")?.control === active;
+		}
+		return active.isContentEditable && target.isContentEditable && active.contains(target);
+	};
+	document.addEventListener("click", (e) => {
+		if (!e.isTrusted || e.button !== 0 || !e.detail) return;
+		const target = e.composedPath()[0];
+		// Let click handlers (including a blur or removal of the field) and label activation finish.
+		const time = Math.round(performance.timeOrigin + e.timeStamp);
+		setTimeout(() => send({ t: "click", time, editable: wantsKeyboard(target) }), 0);
+	}, true);
 
 	let cursor = "";
 	let pending = null;

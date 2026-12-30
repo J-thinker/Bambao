@@ -86,17 +86,29 @@ export class InputQueue {
 		if (e.k === "mouse" && e.type === "mouseMoved" && last?.k === "mouse" && last.type === "mouseMoved") this.queue[this.queue.length - 1] = e;
 		else if (e.k === "wheel" && last?.k === "wheel" && last.x === e.x && last.y === e.y) this.queue[this.queue.length - 1] = { ...last, dx: last.dx + e.dx, dy: last.dy + e.dy };
 		else this.queue.push(e);
-		if (!this.scheduled) {
-			this.scheduled = true;
-			requestAnimationFrame(() => this.flush());
-		}
+		if (this.scheduled) return;
+		this.scheduled = true;
+		requestAnimationFrame(() => {
+			this.scheduled = false;
+			void this.flush();
+		});
 	}
 
-	flush(): void {
-		this.scheduled = false;
+	/** Send the release now. The reply is about this tap, not the remote page's last focused field. */
+	finishTap(): Promise<boolean> {
+		return this.flush(true);
+	}
+
+	private async flush(tap = false): Promise<boolean> {
 		const events = this.queue;
 		this.queue = [];
-		if (!events.length || !this.tab) return;
-		void browserCall("input", { tab: this.tab, events }).catch(() => {});
+		const tab = this.tab;
+		if (!events.length || !tab) return false;
+		try {
+			const reply = await browserCall<{ editable?: boolean }>("input", { tab, events, tap });
+			return tab === this.tab && reply.editable === true;
+		} catch {
+			return false;
+		}
 	}
 }
