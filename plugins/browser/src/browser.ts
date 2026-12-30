@@ -198,8 +198,8 @@ export class BrowserCore implements TabHost {
 		const s = this.deps.settings();
 		if (UNSUPPORTED_HERE && !s.executablePath) throw new UserFacingError(UNSUPPORTED_HERE);
 		const guest = guestInfo();
-		// The phone's browser has no window to show.
-		this.mode = guest ? "headless" : s.mode;
+		// The phone's browser has no window to show; headless Linux without an X server has no display.
+		this.mode = guest || (process.platform === "linux" && !process.env.DISPLAY && s.mode === "window") ? "headless" : s.mode;
 		const found = this.locate();
 		this.found = found;
 		if (!found) {
@@ -212,7 +212,8 @@ export class BrowserCore implements TabHost {
 		this.error = undefined;
 		this.changed();
 		try {
-			const launched = await launchBrowser(
+			let launched: Launched | undefined;
+			launched = await launchBrowser(
 				{
 					executable: found.path,
 					profileDir: join(this.deps.dataDir, "profile"),
@@ -221,7 +222,9 @@ export class BrowserCore implements TabHost {
 					proxy: s.proxy,
 					lang: s.lang,
 					window: { width: this.view_.width, height: this.view_.height + 90 },
-					onExit: (code, stderr) => this.onExit(launched, code, stderr),
+					onExit: (code, stderr) => {
+						if (launched) this.onExit(launched, code, stderr);
+					},
 				},
 				this.deps.dataDir,
 			);

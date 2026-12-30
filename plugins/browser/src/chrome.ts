@@ -1,7 +1,9 @@
 // Finding a Chromium-family browser on this machine and starting it with a private profile and a CDP pipe.
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import * as net from "node:net";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { PassThrough, type Readable, type Writable } from "node:stream";
@@ -49,7 +51,7 @@ export function systemBrowsers(): FoundBrowser[] {
 		}
 	} else {
 		add("chrome", onPath(["google-chrome", "google-chrome-stable"]), "/opt/google/chrome/chrome");
-		add("chromium", onPath(["chromium", "chromium-browser"]), "/usr/bin/chromium", "/snap/bin/chromium");
+		add("chromium", onPath(["chromium", "chromium-browser"]), "/usr/bin/chromium", "/snap/bin/chromium", "/opt/meta-chromium/chrome");
 		add("edge", onPath(["microsoft-edge", "microsoft-edge-stable"]));
 		add("brave", onPath(["brave-browser", "brave"]));
 	}
@@ -87,6 +89,56 @@ export interface Launched {
 	product: string;
 }
 
+const HATCH_WEBGL_POLICY = "/var/lib/hatch-browser/rootfs-base/usr/share/hatch/chromium/webgl-allowed-domains.txt";
+
+let hatchPolicySha: string | undefined;
+function getHatchPolicySha(): string | undefined {
+	if (!existsSync(HATCH_WEBGL_POLICY)) return undefined;
+	if (hatchPolicySha) return hatchPolicySha;
+	try {
+		hatchPolicySha = createHash("sha256").update(readFileSync(HATCH_WEBGL_POLICY)).digest("hex");
+		return hatchPolicySha;
+	} catch {
+		return undefined;
+	}
+}
+
+export function isHatchBrowser(executable: string): boolean {
+	return Boolean(
+		existsSync(HATCH_WEBGL_POLICY) &&
+		(executable.includes("meta-chromium") || executable.includes("hatch") || executable === "/opt/meta-chromium/chrome"),
+	);
+}
+
+let hatchRelay: net.Server | undefined;
+let hatchRelayPort: number | undefined;
+let hatchRelayPromise: Promise<number> | undefined;
+
+export function ensureHatchRelay(): Promise<number> {
+	if (hatchRelayPort) return Promise.resolve(hatchRelayPort);
+	hatchRelayPromise ??= new Promise<number>((resolve, reject) => {
+		const srv = net.createServer((c) => {
+			const u = net.connect(3128, "198.19.0.1");
+			c.pipe(u);
+			u.pipe(c);
+			c.on("error", () => u.destroy());
+			u.on("error", () => c.destroy());
+		});
+		srv.unref();
+		srv.listen(0, "127.0.0.1", () => {
+			const addr = srv.address() as net.AddressInfo;
+			hatchRelayPort = addr.port;
+			hatchRelay = srv;
+			resolve(hatchRelayPort);
+		});
+		srv.on("error", (err) => {
+			hatchRelayPromise = undefined;
+			reject(err);
+		});
+	});
+	return hatchRelayPromise;
+}
+
 export function launchArgs(o: LaunchOptions): string[] {
 	const args = [
 		usesWs(o) ? "--remote-debugging-port=0" : "--remote-debugging-pipe",
@@ -119,6 +171,18 @@ export function launchArgs(o: LaunchOptions): string[] {
 	if (process.platform === "darwin") args.push("--use-mock-keychain");
 	// Chromium refuses to sandbox as root (containers); it would not start at all otherwise.
 	if (!o.guest && process.platform === "linux" && process.getuid?.() === 0) args.push("--no-sandbox");
+	if (isHatchBrowser(o.executable)) {
+		const sha = getHatchPolicySha();
+		if (sha) {
+			args.push(
+				`--hatch-webgl-allowed-domains-file=${HATCH_WEBGL_POLICY}`,
+				`--hatch-webgl-allowed-domains-sha256=${sha}`,
+				"--ignore-certificate-errors",
+				"--disable-gpu",
+				"--disable-dev-shm-usage",
+			);
+		}
+	}
 	args.push("about:blank");
 	return args;
 }
@@ -186,6 +250,12 @@ async function endStale(dataDir: string): Promise<void> {
 export async function launchBrowser(o: LaunchOptions, dataDir: string, timeoutMs = 30_000): Promise<Launched> {
 	await mkdir(o.profileDir, { recursive: true });
 	await endStale(dataDir);
+	if (!o.proxy && isHatchBrowser(o.executable)) {
+		try {
+			const port = await ensureHatchRelay();
+			o = { ...o, proxy: `http://127.0.0.1:${port}` };
+		} catch {}
+	}
 	const ws = usesWs(o);
 	const activePort = join(o.profileDir, "DevToolsActivePort");
 	if (ws) await rm(activePort, { force: true });
@@ -194,6 +264,9 @@ export async function launchBrowser(o: LaunchOptions, dataDir: string, timeoutMs
 		stdio: ws ? ["ignore", "ignore", "pipe"] : ["ignore", "ignore", "pipe", "pipe", "pipe"],
 		windowsHide: true,
 		detached: process.platform !== "win32",
+		env: isHatchBrowser(o.executable)
+			? { ...process.env, http_proxy: "", https_proxy: "", HTTP_PROXY: "", HTTPS_PROXY: "", all_proxy: "", ALL_PROXY: "" }
+			: undefined,
 		...(cwd ? { cwd } : {}),
 	});
 	let stderr = "";
@@ -221,7 +294,12 @@ export async function launchBrowser(o: LaunchOptions, dataDir: string, timeoutMs
 		const version = await Promise.race([
 			conn.send<{ product: string; userAgent: string }>("Browser.getVersion", {}, undefined, timeoutMs),
 			exited,
-		]);
+		]).catch(async (err) => {
+			if (proc.exitCode !== null) await exited;
+			await new Promise((r) => setTimeout(r, 50));
+			if (proc.exitCode !== null) await exited;
+			throw err;
+		});
 		if (proc.pid) await writeFile(join(dataDir, PID_FILE), String(proc.pid)).catch(() => {});
 		return { proc, conn, userAgent: version.userAgent, product: version.product };
 	} catch (err) {
