@@ -75,6 +75,13 @@ export function useBrowser(onFrame: FrameSink, onEvent: EventSink) {
 	return { state, settings, setSettings, startError, setStartError };
 }
 
+/** What the page said about a tap: did it land on a writable field, and where is that field (CSS px in the page). */
+export interface TapResult {
+	editable: boolean;
+	rect?: [number, number, number, number];
+}
+const NO_TAP: TapResult = { editable: false };
+
 /** Collects input events and sends them once per animation frame, in order; mouse moves are coalesced. */
 export class InputQueue {
 	private queue: InputEvent[] = [];
@@ -95,20 +102,23 @@ export class InputQueue {
 	}
 
 	/** Send the release now. The reply is about this tap, not the remote page's last focused field. */
-	finishTap(): Promise<boolean> {
+	finishTap(): Promise<TapResult> {
 		return this.flush(true);
 	}
 
-	private async flush(tap = false): Promise<boolean> {
+	private async flush(tap = false): Promise<TapResult> {
 		const events = this.queue;
 		this.queue = [];
 		const tab = this.tab;
-		if (!events.length || !tab) return false;
+		if (!events.length || !tab) return NO_TAP;
 		try {
-			const reply = await browserCall<{ editable?: boolean }>("input", { tab, events, tap });
-			return tab === this.tab && reply.editable === true;
+			const reply = await browserCall<{ editable?: boolean; rect?: unknown } | undefined>("input", { tab, events, tap });
+			if (tab !== this.tab || reply?.editable !== true) return NO_TAP;
+			const r = reply.rect;
+			const rect = Array.isArray(r) && r.length === 4 && r.every((n) => typeof n === "number" && Number.isFinite(n)) ? (r as [number, number, number, number]) : undefined;
+			return { editable: true, rect };
 		} catch {
-			return false;
+			return NO_TAP;
 		}
 	}
 }

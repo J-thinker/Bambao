@@ -7,6 +7,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffec
 import { isTouchPrimary } from "../../lib/backend.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { defineMessages, useT } from "../../lib/i18n.ts";
+import { liftFor } from "./lift.ts";
 import type { InputEvent, ViewMessage } from "./types.ts";
 import { browserCall, type InputQueue } from "./useBrowser.ts";
 
@@ -70,7 +71,8 @@ const TAP_REPLY_MS = 1500;
 
 interface Props {
 	tab: string | null;
-	url?: string;
+	/** Changes with each new document, not when a page only rewrites its address (`replaceState` while typing a search). */
+	navigation?: number;
 	queue: InputQueue;
 	/** Input is held back (the agent is driving). */
 	locked: boolean;
@@ -84,12 +86,16 @@ interface Props {
 	canGoForward: boolean;
 }
 
-export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ tab, url, queue, locked, onResize, touchMode, onNavigateAction, onOpenTab, canGoBack, canGoForward }, ref) {
+export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ tab, navigation, queue, locked, onResize, touchMode, onNavigateAction, onOpenTab, canGoBack, canGoForward }, ref) {
 	const t = useT(M);
 	const wrap = useRef<HTMLDivElement>(null);
 	const canvas = useRef<HTMLCanvasElement>(null);
 	const typing = useRef<HTMLTextAreaElement>(null);
 	const softPointer = useRef(false);
+	// The writable field of the last confirmed tap (page CSS px); while the keyboard covers it the canvas slides up.
+	const [field, setField] = useState<[number, number, number, number] | null>(null);
+	const [lift, setLift] = useState(0);
+	const liftRef = useRef(0);
 	const tap = useRef<{ id: number; x: number; y: number; time: number } | null>(null);
 	const layout = useRef<Layout>({ ox: 0, oy: 0, scale: 1, fw: 1, fh: 1 });
 	const size = useRef({ w: 0, h: 0, dpr: 1 });
@@ -162,10 +168,36 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 		target?.focus({ preventScroll: true });
 	}, [locked]);
 
+	// Leave the keyboard alone when only the address changes: single-page apps rewrite it while the user types.
 	useLayoutEffect(() => {
 		tap.current = null;
+		setField(null);
 		if (locked || softPointer.current || isTouchPrimary()) typing.current?.blur();
-	}, [tab, url, locked]);
+	}, [tab, navigation, locked]);
+
+	// The canvas reaches under the keyboard (the remote page keeps its size), so a field low on the page would be
+	// covered while typing. Slide the canvas up just enough to show it; pointer coordinates follow the transform.
+	useEffect(() => {
+		const set = (n: number) => {
+			liftRef.current = n;
+			setLift(n);
+		};
+		const vv = window.visualViewport;
+		const c = canvas.current;
+		if (!field || !vv || !c) return set(0);
+		const fit = () => {
+			const L = layout.current;
+			const covered = Math.max(window.innerHeight - (vv.offsetTop + vv.height), Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--keyboard-inset")) || 0);
+			set(liftFor(c.getBoundingClientRect().top + liftRef.current, L.oy, L.scale, field, vv.offsetTop + vv.height, covered));
+		};
+		fit();
+		vv.addEventListener("resize", fit);
+		vv.addEventListener("scroll", fit);
+		return () => {
+			vv.removeEventListener("resize", fit);
+			vv.removeEventListener("scroll", fit);
+		};
+	}, [field]);
 
 	useImperativeHandle(
 		ref,
@@ -182,11 +214,13 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 						return;
 					case "select":
 						tap.current = null;
+						setField(null);
 						setMenu(null);
 						setSelect(msg);
 						return;
 					case "menu":
 						tap.current = null;
+						setField(null);
 						setSelect(null);
 						setMenu(msg);
 						return;
@@ -274,7 +308,11 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 		setSelect(null);
 		e.preventDefault();
 		softPointer.current = e.pointerType === "touch" || e.pointerType === "pen" || isTouchPrimary();
-		focusPage();
+		// With the keyboard open, hold on to it until the page says whether this tap hit a field: dropping the focus
+		// first closed the keyboard and opened it again for the next field, or for a tap that only moved the caret.
+		const keyboardOpen = softPointer.current && !locked && document.activeElement === typing.current;
+		if (keyboardOpen) tap.current = null;
+		else focusPage();
 		if (locked) return;
 		if (softPointer.current && e.isPrimary && e.button === 0) {
 			tap.current = { id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };
@@ -357,12 +395,19 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 		const start = tap.current;
 		if (!start || locked || !tab || start.id !== e.pointerId || e.timeStamp - start.time > TAP_MS || Math.hypot(e.clientX - start.x, e.clientY - start.y) > TAP_SLOP) return;
 		const released = performance.now();
-		void queue.finishTap().then((editable) => {
+		void queue.finishTap().then(({ editable, rect }) => {
 			// Ignore replies overtaken by a new gesture, menu, navigation, or focus change.
 			if (tap.current !== start) return;
 			tap.current = null;
-			if (!editable || performance.now() - released > TAP_REPLY_MS || document.hidden || document.activeElement !== canvas.current) return;
-			typing.current?.focus({ preventScroll: true });
+			const held = document.activeElement === typing.current;
+			if (document.hidden || (!held && document.activeElement !== canvas.current)) return;
+			if (!editable || performance.now() - released > TAP_REPLY_MS) {
+				// Not a field: close the keyboard that was kept open for this tap.
+				if (held) focusPage();
+				return;
+			}
+			if (!held) typing.current?.focus({ preventScroll: true });
+			setField(rect ?? null);
 		});
 	};
 
@@ -418,8 +463,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 				ref={canvas}
 				tabIndex={-1}
 				className="absolute inset-0 h-full w-full touch-none select-none outline-none"
-				style={{ cursor: locked ? "not-allowed" : cursor }}
 				onBlur={() => (tap.current = null)}
+				style={{ cursor: locked ? "not-allowed" : cursor, transform: lift ? `translateY(${-lift}px)` : undefined }}
 				onKeyDown={onKeyDown}
 				onKeyUp={onKeyUp}
 				onPaste={onPaste}
@@ -445,7 +490,10 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 				className="pointer-events-none absolute size-px resize-none border-0 bg-transparent p-0 text-transparent caret-transparent opacity-0 outline-none"
 				style={{ left: caret.x, top: caret.y }}
 				onFocus={() => setFocused(true)}
-				onBlur={() => setFocused(false)}
+				onBlur={() => {
+					setFocused(false);
+					setField(null);
+				}}
 				onKeyDown={onKeyDown}
 				onKeyUp={onKeyUp}
 				onCompositionStart={() => (composing.current = true)}

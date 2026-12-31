@@ -81,7 +81,9 @@ export function installKeyboardInset(): void {
 		}
 		// Some WebViews shrink the layout viewport too. Keep its pre-keyboard height while typing,
 		// but accept real resizes (including rotation). Only the remote canvas opts out of the inset.
-		const typing = mobile && document.activeElement?.matches("input, textarea");
+		// Only a touch device has such a keyboard: a narrow desktop window or split screen shrinking while a
+		// field has the focus is a real resize, not a keyboard.
+		const typing = mobile && window.matchMedia("(pointer: coarse)").matches && document.activeElement?.matches("input, textarea");
 		if (!typing || layoutWidth !== window.innerWidth || window.innerHeight > layoutHeight) {
 			layoutWidth = window.innerWidth;
 			layoutHeight = window.innerHeight;

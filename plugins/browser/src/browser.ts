@@ -613,7 +613,7 @@ export class BrowserCore implements TabHost {
 	// ---------- user input ----------
 
 	/** Input from the user's view. Ignored while the agent drives, unless the user took over. */
-	async input(tab: Tab, events: InputEvent[], tap = false): Promise<{ editable: boolean } | void> {
+	async input(tab: Tab, events: InputEvent[], tap = false): Promise<{ editable: boolean; rect?: [number, number, number, number] } | void> {
 		if (this.agent.busy && !this.takeover) return;
 		this.lastUse = Date.now();
 		const navigation = tab.navigations;
@@ -679,7 +679,10 @@ export class BrowserCore implements TabHost {
 			// Chromium can synthesize the click after touchEnd returns. Only answer the viewer that
 			// sent this tap, never broadcast a focus request to everyone watching the tab.
 			await tab.waitFor(() => tab.lastClick?.time === tapTime || tab.navigations !== navigation || !!tab.dialog, 400);
-			return { editable: tab.lastClick?.time === tapTime && tab.lastClick.editable && tab.navigations === navigation && !tab.dialog };
+			const click = tab.lastClick;
+			const editable = click?.time === tapTime && click.editable && tab.navigations === navigation && !tab.dialog;
+			// Where the field is, so the viewer can lift the page above its keyboard.
+			return editable && click?.rect ? { editable, rect: click.rect } : { editable };
 		}
 	}
 

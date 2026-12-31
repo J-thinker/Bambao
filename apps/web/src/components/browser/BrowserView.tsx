@@ -267,7 +267,7 @@ export function BrowserView() {
 				<Viewport
 					ref={view}
 					tab={active?.id ?? null}
-					url={active?.url}
+					navigation={active?.navigations}
 					queue={queue}
 					locked={locked}
 					onResize={onResize}

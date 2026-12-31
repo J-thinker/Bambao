@@ -43,7 +43,7 @@ export class Tab {
 	navigations = 0;
 	loads = 0;
 	/** Replaced on each trusted click, never on scroll or programmatic focus. */
-	lastClick: { time: number; editable: boolean } | undefined;
+	lastClick: { time: number; editable: boolean; rect?: [number, number, number, number] } | undefined;
 	lastFrame: { data: Buffer; width: number; height: number } | undefined;
 	private screencasting = false;
 	private bridge = false;
@@ -70,6 +70,7 @@ export class Tab {
 			canGoBack: this.canGoBack,
 			canGoForward: this.canGoForward,
 			agent: this.agent,
+			navigations: this.navigations,
 			...(this.dialog ? { dialog: this.dialog } : {}),
 			...(this.fileChooser ? { fileChooser: { multiple: this.fileChooser.multiple } } : {}),
 			...(this.crashed ? { crashed: true } : {}),
@@ -233,7 +234,11 @@ export class Tab {
 		const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 		switch (m.t) {
 			case "click":
-				this.lastClick = { time: num(m.time), editable: m.editable === true };
+				this.lastClick = {
+					time: num(m.time),
+					editable: m.editable === true,
+					...(m.editable === true && Array.isArray(m.rect) && m.rect.length === 4 ? { rect: m.rect.map(num) as [number, number, number, number] } : {}),
+				};
 				this.checkWaiters();
 				return;
 			case "cursor":
