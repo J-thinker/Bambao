@@ -1,7 +1,7 @@
 import { DownloadButton } from "./FileDownloadButton.tsx";
 import clsx from "clsx";
 import { Check, Copy, ExternalLink, Eye, FileDiff, FileText, FolderTree, Globe, LoaderCircle, MessageCircleQuestion, PanelRightClose, Pencil, RefreshCw, SquareTerminal, X } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { htmlViewUrl, previewInBrowser } from "../lib/download.ts";
 import { copyToClipboard } from "../lib/clipboard.ts";
 import { confirmDialog } from "../lib/dialogs.ts";
@@ -18,6 +18,7 @@ import { TerminalView } from "./TerminalView.tsx";
 import { AskPanel } from "./AskPanel.tsx";
 import { ChangesView } from "./ChangesView.tsx";
 import { useChangedFiles } from "../lib/sessionChanges.ts";
+import { useWorkbenchLoad } from "../lib/workbenchLoad.ts";
 import { useRailX } from "../lib/railX.ts";
 
 const DocumentPreview = lazy(() => import("./DocumentPreview.tsx"));
@@ -79,7 +80,6 @@ const M = defineMessages({
 /** Right-hand viewer for files and terminals. Renders nothing until a tab exists. */
 export function WorkbenchPanel() {
 	const rail = useRef<HTMLDivElement>(null);
-	useRailX(rail);
 	const t = useT(M);
 	const allTabs = useStore((s) => s.workbench.tabs);
 	const active = useStore((s) => s.workbench.active);
@@ -88,6 +88,8 @@ export function WorkbenchPanel() {
 	const pageOpen = useStore((s) => s.view !== "chat" && s.view !== "groups");
 	const wide = useStore((s) => s.workbench.wide ?? false);
 	const collapsed = useStore((s) => s.workbench.collapsed ?? false);
+	const shown = !pageOpen && !collapsed;
+	useRailX(rail, shown && active);
 	const isMobile = useIsMobile();
 	const fileWidth = usePanelWidth("workbench", { min: 320, max: 1500, edge: "left" });
 	const browserWidth = usePanelWidth("workbench.browser", { min: 360, max: 1400, edge: "left" });
@@ -107,7 +109,7 @@ export function WorkbenchPanel() {
 	return (
 		<aside
 			className={clsx(
-				pageOpen || collapsed ? "hidden" : "flex",
+				shown ? "flex" : "hidden",
 				"relative shrink-0 flex-col border-l hairline bg-pop max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:w-full max-md:bg-pop max-md:shadow-2xl",
 				browser && wide ? "w-[min(80rem,calc(100%-24rem))]" : browser ? "w-[32rem] lg:w-[44rem] 2xl:w-[56rem]" : ask ? "w-[24rem] max-md:w-full" : tab.kind === "folder" ? "w-[40rem] max-md:w-[min(30rem,100%)] lg:w-[min(64rem,60%)] 2xl:w-[min(80rem,65%)]" : "w-[28rem] max-md:w-[min(30rem,100%)] lg:w-[38rem]",
 			)}
@@ -117,7 +119,7 @@ export function WorkbenchPanel() {
 			{resizable && <ResizeHandle panel={pw} />}
 			<div ref={rail} className="rail-x flex shrink-0 items-center gap-1 overflow-x-auto border-b hairline px-1.5 py-1">
 				{tabs.map((x) => (
-					<div key={x.id} className={clsx("group flex max-w-48 shrink-0 items-center gap-1.5 rounded-md py-1 pl-2 pr-1 text-xs", x.id === tab.id ? "bg-ink-800 text-ink-100" : "text-ink-400 hover:bg-ink-850")}>
+					<div key={x.id} data-active={x.id === tab.id} className={clsx("group flex max-w-48 shrink-0 items-center gap-1.5 rounded-md py-1 pl-2 pr-1 text-xs", x.id === tab.id ? "bg-ink-800 text-ink-100" : "text-ink-400 hover:bg-ink-850")}>
 						<button type="button" onClick={() => activateWorkbenchTab(x.id)} className="flex min-w-0 items-center gap-1.5" title={x.kind === "file" ? x.path : t(x.kind)}>
 							{x.kind === "terminal" ? (
 								<SquareTerminal className="size-3.5 shrink-0" />
@@ -145,31 +147,50 @@ export function WorkbenchPanel() {
 					<PanelRightClose className="size-4" />
 				</button>
 			</div>
-			<div className="min-h-0 flex-1">
-				{tab.kind === "terminal" ? (
-					<TerminalView key={tab.id} tab={tab} />
-				) : tab.kind === "folder" ? (
-					<FolderView
-							key={`${tab.id}:${tab.cwd}`}
-							cwd={tab.cwd}
-							// Beside the tree on a wide screen; on a phone there is no room, so a file opens in a tab of its own.
-							preview={isMobile ? undefined : (path, line) => <FileView tab={{ id: `preview:${path}`, kind: "file", path, cwd: tab.cwd, line }} />}
-						/>
-				) : tab.kind === "ask" ? (
-					<AskPanel />
-				) : tab.kind === "changes" ? (
-					<ChangesView tab={tab} />
-				) : tab.kind === "browser" ? (
-					<Suspense fallback={<LoaderCircle className="m-4 size-5 animate-spin text-ink-500" />}>
-						<BrowserView />
-					</Suspense>
-				) : (
-					<FileView key={tab.id} tab={tab} />
-				)}
-			</div>
+			{tabs.map((x) => {
+				// Keep the three singleton tools (including the tree's scroll container), not an unbounded
+				// number of document viewers. Closing a tab removes its pane even when it was hidden.
+				const selected = x.id === tab.id;
+				if (!selected && x.kind !== "folder" && x.kind !== "terminal" && x.kind !== "browser") return null;
+				return (
+					<div key={x.id} className={selected ? "min-h-0 flex-1" : "hidden"}>
+						<WorkbenchPane tab={x} visible={selected && shown} isMobile={isMobile} />
+					</div>
+				);
+			})}
 		</aside>
 	);
 }
+
+const WorkbenchPane = memo(function WorkbenchPane({ tab, visible, isMobile }: { tab: WorkbenchTab; visible: boolean; isMobile: boolean }) {
+	switch (tab.kind) {
+		case "terminal":
+			return <TerminalView tab={tab} visible={visible} />;
+		case "folder":
+			return (
+				<FolderView
+					key={tab.treeId}
+					treeId={tab.treeId}
+					cwd={tab.cwd}
+					visible={visible}
+					// On a phone a file opens in a separate tab over the tree.
+					preview={isMobile ? undefined : (path, line) => <FileView visible={visible} tab={{ id: `preview:${path}`, kind: "file", path, cwd: tab.cwd, line }} />}
+				/>
+			);
+		case "browser":
+			return (
+				<Suspense fallback={<LoaderCircle className="m-4 size-5 animate-spin text-ink-500" />}>
+					<BrowserView visible={visible} />
+				</Suspense>
+			);
+		case "ask":
+			return <AskPanel />;
+		case "changes":
+			return <ChangesView tab={tab} />;
+		case "file":
+			return <FileView visible={visible} tab={tab} />;
+	}
+});
 
 /** Rendered HTML preview. Loaded from the server's view route (own CSP) because a srcDoc frame inherits the desktop CSP, which drops inline <style>; falls back to srcDoc if no link can be made. */
 function HtmlFrame({ path, name, text }: { path: string; name: string; text: string }) {
@@ -201,7 +222,7 @@ interface Draft {
 const drafts = new Map<string, Draft>();
 const toLf = (s: string) => s.replace(/\r\n/g, "\n");
 
-function FileView({ tab }: { tab: Extract<WorkbenchTab, { kind: "file" }> }) {
+function FileView({ tab, visible }: { tab: Extract<WorkbenchTab, { kind: "file" }>; visible: boolean }) {
 	const t = useT(M);
 	const draftKey = `${tab.cwd}\n${tab.path}`;
 	const [draft, setDraftState] = useState<Draft | null>(() => drafts.get(draftKey) ?? null);
@@ -217,7 +238,6 @@ function FileView({ tab }: { tab: Extract<WorkbenchTab, { kind: "file" }> }) {
 	const [loading, setLoading] = useState(true);
 	const [rendered, setRendered] = useState(true);
 	const [reloads, setReloads] = useState(0);
-	const streaming = useStore((s) => s.session?.isStreaming ?? false);
 	const lineRef = useRef<HTMLTableRowElement>(null);
 
 	const seq = useRef(0);
@@ -236,16 +256,7 @@ function FileView({ tab }: { tab: Extract<WorkbenchTab, { kind: "file" }> }) {
 		setLoading(false);
 	}, [tab.path, tab.cwd]);
 
-	// Load when opened, even mid-turn: gating the first read on the turn ending left the pane spinning
-	// until the agent stopped. Reload again when a turn ends (it may have edited the file) and on refresh.
-	useEffect(() => {
-		void load();
-	}, [load]);
-	const wasStreaming = useRef(streaming);
-	useEffect(() => {
-		if (wasStreaming.current && !streaming) void load();
-		wasStreaming.current = streaming;
-	}, [load, streaming]);
+	useWorkbenchLoad(visible, load);
 
 	useEffect(() => {
 		lineRef.current?.scrollIntoView({ block: "center" });

@@ -94,7 +94,7 @@ function tabLabel(tab: TabInfo, fallback: string): string {
 
 const isBlank = (url: string) => url === "about:blank" || url === "";
 
-export function BrowserView() {
+export function BrowserView({ visible }: { visible: boolean }) {
 	const rail = useRef<HTMLDivElement>(null);
 	useRailX(rail);
 	const t = useT(M);
@@ -113,7 +113,7 @@ export function BrowserView() {
 	const onEvent = useCallback((msg: Exclude<ViewMessage, { k: "state" } | { k: "frame" }>) => {
 		if (msg.tab === activeRef.current) view.current?.event(msg);
 	}, []);
-	const { state, settings, setSettings, startError, setStartError } = useBrowser(onFrame, onEvent);
+	const { state, settings, setSettings, startError, setStartError } = useBrowser(visible, onFrame, onEvent);
 
 	const active = state?.tabs.find((x) => x.id === state.active) ?? null;
 	activeRef.current = active?.id ?? null;

@@ -1,7 +1,8 @@
 import { Brush, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { isTouchPrimary } from "../lib/backend.ts";
 import { defineMessages, useT } from "../lib/i18n.ts";
-import { terminalIds, useStore, type WorkbenchTab } from "../lib/store.ts";
+import { takeTerminalFocus, terminalIds, useStore, type WorkbenchTab } from "../lib/store.ts";
 
 const M = defineMessages({
 	zh: {
@@ -40,39 +41,52 @@ const quiet = <T,>(method: string, params: Record<string, unknown> = {}): Promis
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function TerminalView({ tab }: { tab: Extract<WorkbenchTab, { kind: "terminal" }> }) {
+type TerminalTab = Extract<WorkbenchTab, { kind: "terminal" }>;
+// A conversation switch can still unmount the pane. Keep unsent text in memory only
+// for the lifetime of that tab, never in persistent storage.
+const drafts = new WeakMap<TerminalTab, string>();
+
+export function TerminalView({ tab, visible }: { tab: TerminalTab; visible: boolean }) {
 	const t = useT(M);
 	const [text, setText] = useState("");
 	const [alive, setAlive] = useState(true);
 	const [lost, setLost] = useState(false);
-	const [epoch, setEpoch] = useState(0);
-	const [line, setLine] = useState("");
+	const [line, setLineState] = useState(() => drafts.get(tab) ?? "");
+	const setLine = (value: string) => {
+		if (value) drafts.set(tab, value);
+		else drafts.delete(tab);
+		setLineState(value);
+	};
 	const history = useRef<string[]>([]);
 	const cursor = useRef(-1);
-	const sid = useRef<string | undefined>(terminalIds.get(tab.id));
+	const sid = useRef<string | undefined>(undefined);
+	const since = useRef(0);
 	const input = useRef<HTMLInputElement>(null);
 	const screen = useRef<HTMLPreElement>(null);
 	const stick = useRef(true);
 
-	// The shell lives on the server, so switching tabs only stops polling; coming back replays its output.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: epoch restarts the loop on purpose
+	// The shell lives on the server. Pause reads while hidden, then resume at the last
+	// displayed offset so a tab switch neither replays output nor undoes Clear.
 	useEffect(() => {
+		if (!visible || lost || !alive) return;
 		let dead = false;
-		let since = 0;
-		setLost(false);
-		setText("");
 		void (async () => {
 			try {
-				if (!sid.current) {
-					const r = await quiet<{ id: string }>("open", { cwd: tab.cwd });
-					sid.current = r.id;
-					terminalIds.set(tab.id, r.id);
+				let shell = terminalIds.get(tab.id);
+				if (!shell) {
+					shell = quiet<{ id: string }>("open", { cwd: tab.cwd }).then((r) => r.id);
+					terminalIds.set(tab.id, shell);
 				}
+				const id = await shell;
+				if (dead) return;
+				sid.current = id;
 				while (!dead) {
-					const r = await quiet<ReadResult>("read", { id: sid.current, since });
-					since = r.next;
+					const r = await quiet<ReadResult>("read", { id, since: since.current });
+					if (dead) return;
+					since.current = r.next;
 					if (r.data) setText((old) => (old + clean(r.data)).slice(-KEEP_CHARS));
 					setAlive(r.alive);
+					if (!r.alive) return;
 					await new Promise((res) => setTimeout(res, r.data ? 120 : 400));
 				}
 			} catch (e) {
@@ -86,13 +100,19 @@ export function TerminalView({ tab }: { tab: Extract<WorkbenchTab, { kind: "term
 		return () => {
 			dead = true;
 		};
-	}, [tab.id, tab.cwd, epoch]);
+	}, [tab.id, tab.cwd, visible, lost, alive]);
+
+	useEffect(() => {
+		// Focus only when the user just opened this terminal or picked its tab. Showing it again (a page closed,
+		// the side panel unfolded) must leave the focus in the chat box. A phone never gets a keyboard this way.
+		if (visible && takeTerminalFocus(tab.id) && !isTouchPrimary()) input.current?.focus({ preventScroll: true });
+	}, [visible, tab.id]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: scroll whenever the output grows
 	useEffect(() => {
 		const el = screen.current;
-		if (el && stick.current) el.scrollTop = el.scrollHeight;
-	}, [text]);
+		if (visible && el && stick.current) el.scrollTop = el.scrollHeight;
+	}, [text, visible]);
 
 	const send = (value: string) => {
 		if (!sid.current) return;
@@ -105,8 +125,10 @@ export function TerminalView({ tab }: { tab: Extract<WorkbenchTab, { kind: "term
 		if (sid.current) void quiet("close", { id: sid.current }).catch(() => undefined);
 		sid.current = undefined;
 		terminalIds.delete(tab.id);
+		since.current = 0;
+		setText("");
+		setLost(false);
 		setAlive(true);
-		setEpoch((n) => n + 1);
 	};
 
 	return (
@@ -144,7 +166,7 @@ export function TerminalView({ tab }: { tab: Extract<WorkbenchTab, { kind: "term
 					className="flex shrink-0 items-center gap-2 border-t hairline px-3 py-2"
 					onSubmit={(e) => {
 						e.preventDefault();
-						if (!line.trim()) return;
+						if (!line.trim() || !sid.current) return;
 						history.current.push(line);
 						cursor.current = -1;
 						send(line);
@@ -156,7 +178,7 @@ export function TerminalView({ tab }: { tab: Extract<WorkbenchTab, { kind: "term
 					<input
 						ref={input}
 						// biome-ignore lint/a11y/noAutofocus: opening the terminal means typing in it
-						autoFocus
+						autoFocus={visible}
 						value={line}
 						onChange={(e) => setLine(e.target.value)}
 						onKeyDown={(e) => {

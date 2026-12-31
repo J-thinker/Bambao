@@ -170,8 +170,8 @@ export const NO_SUBAGENTS: SubagentRun[] = [];
 /** Side viewer tabs. Empty by default, so nothing is shown until a file or a terminal is actually opened. */
 export type WorkbenchTab =
 	| { id: string; kind: "terminal"; cwd: string }
-	| { id: string; kind: "folder"; cwd: string }
-	| { id: string; kind: "file"; path: string; cwd: string; line?: number }
+	| { id: string; kind: "folder"; cwd: string; treeId: number }
+	| { id: string; kind: "file"; path: string; cwd: string; line?: number; fromTree?: number }
 	| { id: string; kind: "browser" }
 	/** 问一下: questions about this conversation, answered beside it (lib/ask.ts). */
 	| { id: string; kind: "ask" }
@@ -1177,7 +1177,7 @@ export async function setContextMode(mode: ContextMode): Promise<void> {
 /** `ready`: a chat already made in the background for exactly these choices (see `prepareWorkspace`). */
 export async function createSession(cwd?: string, ready?: SessionSnapshot): Promise<void> {
 	const snap = ready ?? (await call((c) => c.rpc("session.create", createParams(cwd).params)));
-	if (snap) activate(snap);
+	if (snap) activateCreated(snap);
 }
 
 /**
@@ -1668,7 +1668,7 @@ async function prepareChat(path: string, prev: State["session"], preparedChat?: 
 			return false;
 		}
 		const id = snap.id;
-		activate(snap);
+		activateCreated(snap);
 		const current = () => active() && get().session?.id === id;
 		set({ draftModel: null, draftPermission: defaultPermission(), draftMode: null, draftThinking: null });
 		stage = "modes.override";
@@ -1919,32 +1919,52 @@ export async function abortRun(): Promise<void> {
 // ---------- workbench (file viewer) ----------
 
 /** Open (or focus) a file in the side viewer; a line re-scrolls an already open tab. */
-export function openFile(path: string, cwd: string, line?: number): void {
+export function openFile(path: string, cwd: string, line?: number, fromTree?: number): void {
 	const id = `file:${cwd}::${path}`;
 	set((s) => {
 		const old = s.workbench.tabs.find((t) => t.id === id);
-		const tab: WorkbenchTab = { id, kind: "file", path, cwd, line };
+		const tab: WorkbenchTab = { id, kind: "file", path, cwd, line, fromTree };
 		const tabs = old ? s.workbench.tabs.map((t) => (t.id === id ? tab : t)) : [...s.workbench.tabs, tab];
 		return { workbench: { ...s.workbench, tabs, active: id, collapsed: false } };
 	});
 }
 
-/** Server-side shell id of each open terminal tab, so switching tabs keeps the same shell. */
-export const terminalIds = new Map<string, string>();
+// An instance outlives the draft -> conversation handoff, but not an explicit close.
+let nextToolId = 0;
+/** Share even an in-flight open across a hide/show cycle. Closing the tab owns the shell's lifetime. */
+export const terminalIds = new Map<string, Promise<string>>();
+
+let terminalFocus: { id: string; at: number } | null = null;
+/**
+ * The terminal takes the keyboard only when the user just asked for it (opened it, or picked its tab), never when its
+ * panel comes back into view because a page was closed or the side panel was unfolded: the chat box keeps the focus then.
+ */
+export function takeTerminalFocus(id: string): boolean {
+	const ask = terminalFocus;
+	if (ask?.id !== id) return false;
+	terminalFocus = null;
+	return Date.now() - ask.at < 1000;
+}
 
 /** Open a terminal in the given folder (the current session's), or focus the one already open. */
 export function openTerminalTab(cwd: string): void {
 	set((s) => {
 		const old = s.workbench.tabs.find((t) => t.kind === "terminal");
-		// One id per conversation: the shell behind a tab is looked up by it.
-		const id = old?.id ?? `terminal:${wbOwner}`;
+		const id = old?.id ?? `terminal:${++nextToolId}`;
+		terminalFocus = { id, at: Date.now() };
 		return { workbench: { ...s.workbench, tabs: old ? s.workbench.tabs : [...s.workbench.tabs, { id, kind: "terminal", cwd }], active: id, collapsed: false } };
 	});
 }
 
 /** Open the folder tree for the current session's folder, or focus the one already open. */
 export function openFolderTab(cwd: string): void {
-	set((s) => ({ workbench: { ...s.workbench, tabs: s.workbench.tabs.some((t) => t.kind === "folder") ? s.workbench.tabs.map((t) => (t.kind === "folder" ? { ...t, cwd } : t)) : [...s.workbench.tabs, { id: "folder", kind: "folder", cwd }], active: "folder", collapsed: false } }));
+	set(({ workbench }) => {
+		const old = workbench.tabs.find((t) => t.kind === "folder");
+		// Two chats in the same directory still have independent trees and searches.
+		const tab: WorkbenchTab = old?.cwd === cwd ? old : { id: "folder", kind: "folder", cwd, treeId: ++nextToolId };
+		const tabs = old ? workbench.tabs.map((t) => (t === old ? tab : t)) : [...workbench.tabs, tab];
+		return { workbench: { ...workbench, tabs, active: tab.id, collapsed: false } };
+	});
 }
 
 /** Open the built-in browser in the side panel, or focus it. */
@@ -1975,17 +1995,22 @@ export function closeWorkbenchTab(id: string): void {
 	const shell = terminalIds.get(id);
 	if (shell) {
 		terminalIds.delete(id);
-		void get().client?.rpc("plugin.call", { plugin: "terminal", method: "close", params: { id: shell } }).catch(() => undefined);
+		const client = get().client;
+		void shell.then((id) => client?.rpc("plugin.call", { plugin: "terminal", method: "close", params: { id } })).catch(() => undefined);
 	}
 	set((s) => {
 		const idx = s.workbench.tabs.findIndex((t) => t.id === id);
+		const closed = s.workbench.tabs[idx];
 		const tabs = s.workbench.tabs.filter((t) => t.id !== id);
-		const active = s.workbench.active === id ? (tabs[Math.min(idx, tabs.length - 1)]?.id ?? null) : s.workbench.active;
+		// A file opened from the phone's folder tree need not be adjacent to it in the tab strip.
+		const origin = closed?.kind === "file" && closed.fromTree ? tabs.find((t) => t.kind === "folder" && t.treeId === closed.fromTree) : undefined;
+		const active = s.workbench.active === id ? (origin?.id ?? tabs[Math.min(idx, tabs.length - 1)]?.id ?? null) : s.workbench.active;
 		return { workbench: { tabs, active, wide: id === "browser" ? false : s.workbench.wide } };
 	});
 }
 
 export function activateWorkbenchTab(id: string): void {
+	if (get().workbench.tabs.find((t) => t.id === id)?.kind === "terminal") terminalFocus = { id, at: Date.now() };
 	set((s) => ({ workbench: { ...s.workbench, active: id } }));
 }
 
@@ -2008,7 +2033,10 @@ export function toggleWorkbenchKind(kind: "terminal" | "folder" | "browser" | "a
 		else openBrowserTab();
 		return;
 	}
-	if (wb.collapsed || wb.active !== tab.id) set({ workbench: { ...wb, active: tab.id, collapsed: false } });
+	if (wb.collapsed || wb.active !== tab.id) {
+		if (tab.kind === "terminal") terminalFocus = { id: tab.id, at: Date.now() };
+		set({ workbench: { ...wb, active: tab.id, collapsed: false } });
+	}
 	else toggleWorkbenchPanel();
 }
 
@@ -2017,15 +2045,38 @@ export function toggleWorkbenchKind(kind: "terminal" | "folder" | "browser" | "a
 const NO_WORKBENCH: WorkbenchUi = { tabs: [], active: null };
 const workbenches = new Map<string, WorkbenchUi>();
 let wbOwner = "draft";
+/** The chat that `session.create` just landed as: only it takes over the draft's panel (see `activateCreated`). */
+let handoffTo: string | null = null;
+
+/** Activate a chat that `session.create` made for the draft. This is the one place the draft's panel moves into a conversation. */
+function activateCreated(snap: SessionSnapshot): void {
+	withWorkbenchHandoff(snap.id, () => activate(snap));
+}
+
+/** Runs `land`, which makes chat `id` the open one, as the landing of a chat created for the draft. */
+export function withWorkbenchHandoff(id: string, land: () => void): void {
+	handoffTo = id;
+	try {
+		land();
+	} finally {
+		handoffTo = null;
+	}
+}
+
 useStore.subscribe((s) => {
 	// While another conversation is on its way there is no session; keep what is shown until it lands.
 	const key = s.session?.id ?? (s.opening ? undefined : "draft");
 	if (key === undefined || key === wbOwner) return;
 	const prev = wbOwner;
 	wbOwner = key;
-	workbenches.set(prev, s.workbench);
-	// A new chat that just got its first message keeps what the user opened beside it.
-	const next = workbenches.get(key) ?? (prev === "draft" ? s.workbench : NO_WORKBENCH);
+	// Opening an old chat from the draft must not take the draft's terminal along: only a chat that session.create
+	// made for the draft inherits its tabs. Otherwise the draft keeps them for when the user comes back.
+	const handoff = prev === "draft" && key !== "draft" && handoffTo === key;
+	const saved = workbenches.get(key);
+	workbenches.delete(key);
+	// A handed-over panel moves, it is not copied: the next blank draft must not share a terminal (or unsent commands).
+	if (!handoff) workbenches.set(prev, s.workbench);
+	const next = handoff ? s.workbench : (saved ?? NO_WORKBENCH);
 	if (next !== s.workbench) useStore.setState({ workbench: next });
 	// The browser is shared, so bring forward the page this conversation was working on. Told even without a browser
 	// tab yet: it also says whose panel is on screen, so other chats' browsing does not take it over.

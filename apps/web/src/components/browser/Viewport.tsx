@@ -193,13 +193,18 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 		if (!el || !c) return;
 		let timer = 0;
 		const ro = new ResizeObserver(() => {
-			const r = el.getBoundingClientRect();
-			const dpr = Math.min(window.devicePixelRatio || 1, 3);
-			size.current = { w: r.width, h: r.height, dpr };
-			c.width = Math.max(1, Math.round(r.width * dpr));
-			c.height = Math.max(1, Math.round(r.height * dpr));
-			paint();
 			clearTimeout(timer);
+			const r = el.getBoundingClientRect();
+			// display:none is not a viewport change. Keep the pixels and the remote page's layout.
+			if (r.width < 1 || r.height < 1) return;
+			const dpr = Math.min(window.devicePixelRatio || 1, 3);
+			const { w, h, dpr: prevDpr } = size.current;
+			if (w !== r.width || h !== r.height || prevDpr !== dpr) {
+				size.current = { w: r.width, h: r.height, dpr };
+				c.width = Math.max(1, Math.round(r.width * dpr));
+				c.height = Math.max(1, Math.round(r.height * dpr));
+				paint();
+			}
 			timer = window.setTimeout(() => onResize(Math.floor(r.width), Math.floor(r.height), dpr), 120);
 		});
 		ro.observe(el);
