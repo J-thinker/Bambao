@@ -82,6 +82,10 @@ export default definePlugin({
 			if (guestInfo() && !browser.running) browser.changed();
 			return { state: browser.state(), settings: settings() };
 		});
+		// A hidden browser pane is not watching; it says now and then that the user still has the browser open.
+		rpc("keepalive", () => {
+			browser.lastUse = Date.now();
+		});
 		rpc("start", async () => {
 			await browser.ensure();
 			return browser.state();

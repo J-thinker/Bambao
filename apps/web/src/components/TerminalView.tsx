@@ -2,7 +2,7 @@ import { Brush, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { isTouchPrimary } from "../lib/backend.ts";
 import { defineMessages, useT } from "../lib/i18n.ts";
-import { terminalIds, useStore, type WorkbenchTab } from "../lib/store.ts";
+import { takeTerminalFocus, terminalIds, useStore, type WorkbenchTab } from "../lib/store.ts";
 
 const M = defineMessages({
 	zh: {
@@ -103,10 +103,10 @@ export function TerminalView({ tab, visible }: { tab: TerminalTab; visible: bool
 	}, [tab.id, tab.cwd, visible, lost, alive]);
 
 	useEffect(() => {
-		// Restore desktop's convenient focus when returning to an already-mounted tab;
-		// never summon a soft keyboard just because a phone changed tabs.
-		if (visible && !isTouchPrimary()) input.current?.focus({ preventScroll: true });
-	}, [visible]);
+		// Focus only when the user just opened this terminal or picked its tab. Showing it again (a page closed,
+		// the side panel unfolded) must leave the focus in the chat box. A phone never gets a keyboard this way.
+		if (visible && takeTerminalFocus(tab.id) && !isTouchPrimary()) input.current?.focus({ preventScroll: true });
+	}, [visible, tab.id]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: scroll whenever the output grows
 	useEffect(() => {

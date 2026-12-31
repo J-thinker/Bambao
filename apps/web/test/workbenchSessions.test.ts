@@ -50,7 +50,7 @@ describe("side panel follows the conversation", () => {
 	it("a new chat's panel goes with it once it gets a session", () => {
 		useStore.setState({ session: null, opening: null });
 		store.openFolderTab("/n");
-		useStore.setState({ session: session("c") });
+		store.withWorkbenchHandoff("c", () => useStore.setState({ session: session("c") }));
 		expect(useStore.getState().workbench.tabs.map((t) => t.kind)).toEqual(["folder"]);
 	});
 
@@ -78,7 +78,7 @@ describe("side panel follows the conversation", () => {
 		useStore.setState({ session: null, opening: null });
 		store.openTerminalTab("/p");
 		const tab = useStore.getState().workbench.tabs.find((t) => t.kind === "terminal")!;
-		useStore.setState({ session: session("first") });
+		store.withWorkbenchHandoff("first", () => useStore.setState({ session: session("first") }));
 		store.toggleWorkbenchPanel();
 		useStore.setState({ session: null });
 		expect(useStore.getState().workbench.tabs).toHaveLength(0);
@@ -87,6 +87,39 @@ describe("side panel follows the conversation", () => {
 		useStore.setState({ session: session("first") });
 		expect(useStore.getState().workbench.tabs[0]).toBe(tab);
 		expect(useStore.getState().workbench.collapsed).toBe(true);
+	});
+
+	it("draft terminal stays with the draft when the user opens an old chat", () => {
+		useStore.setState({ session: null, opening: null, workbench: { tabs: [], active: null } });
+		store.openTerminalTab("/p");
+		useStore.setState({ session: session("never-visited-old-chat") });
+		expect(useStore.getState().workbench.tabs).toHaveLength(0);
+		useStore.setState({ session: null });
+		expect(useStore.getState().workbench.tabs.map((t) => t.kind)).toEqual(["terminal"]);
+	});
+
+	it("files and the folder tree of a draft are not carried into an old chat either", () => {
+		useStore.setState({ session: null, opening: null, workbench: { tabs: [], active: null } });
+		store.openFolderTab("/p");
+		store.openFile("a.ts", "/p", 1);
+		useStore.setState({ session: session("another-old-chat") });
+		expect(useStore.getState().workbench.tabs).toEqual([]);
+		useStore.setState({ session: null });
+		expect(useStore.getState().workbench.tabs.map((t) => t.kind)).toEqual(["folder", "file"]);
+	});
+
+	it("the terminal takes the keyboard only when the user opens it or picks its tab", () => {
+		useStore.setState({ session: session("focus"), opening: null, workbench: { tabs: [], active: null } });
+		store.openTerminalTab("/p");
+		const id = useStore.getState().workbench.active!;
+		expect(store.takeTerminalFocus(id)).toBe(true);
+		// Showing the pane again (a page closed, the panel unfolded) asks for nothing.
+		expect(store.takeTerminalFocus(id)).toBe(false);
+		store.openFolderTab("/p");
+		store.activateWorkbenchTab(id);
+		expect(store.takeTerminalFocus(id)).toBe(true);
+		store.activateWorkbenchTab("folder");
+		expect(store.takeTerminalFocus(id)).toBe(false);
 	});
 
 	it("closes a shell even if the tab was closed before its open RPC resolved", async () => {

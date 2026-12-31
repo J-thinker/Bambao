@@ -7,6 +7,8 @@ import type { BrowserSettings, BrowserState, InputEvent, ViewMessage } from "./t
 
 export const PLUGIN = "browser";
 const TOPIC = "view";
+/** Well inside the server's idle limit (15 minutes by default). */
+const KEEPALIVE_MS = 4 * 60_000;
 
 /** RPC without the global error toast; the caller decides what to show. */
 export function browserCall<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
@@ -29,10 +31,19 @@ export function useBrowser(visible: boolean, onFrame: FrameSink, onEvent: EventS
 	frameRef.current = onFrame;
 	eventRef.current = onEvent;
 
+	// A new connection may start a stopped browser; hiding and showing the pane must not (a browser the user stopped stays
+	// stopped). Reset whenever the connection changes, spent by the first subscription that follows.
+	const mayStart = useRef(true);
+	useEffect(() => {
+		mayStart.current = true;
+	}, [client, conn]);
+
 	useEffect(() => {
 		// Keep the last frame and controls, but don't stream into a hidden pane. Rejoining
 		// a watch publishes the current state and frame without navigating the page.
 		if (!visible || !client || conn !== "open") return;
+		const autoStart = mayStart.current;
+		mayStart.current = false;
 		const off = client.onFrame((f: ServerFrame) => {
 			if (f.type !== "plugin.event" || f.plugin !== PLUGIN || f.topic !== TOPIC) return;
 			const msg = f.data as ViewMessage;
@@ -49,7 +60,7 @@ export function useBrowser(visible: boolean, onFrame: FrameSink, onEvent: EventS
 				setState(r.state);
 				setSettings(r.settings);
 				if (r.state.status === "stopped" || r.state.status === "error") {
-					if (!r.state.missing && !r.state.unsupported) void start();
+					if (autoStart && !r.state.missing && !r.state.unsupported) void start();
 				}
 			})
 			.catch((e: unknown) => !dead && setStartError(e instanceof Error ? e.message : String(e)));
@@ -64,6 +75,15 @@ export function useBrowser(visible: boolean, onFrame: FrameSink, onEvent: EventS
 			unwatch();
 		};
 	}, [visible, client, conn]);
+
+	// A hidden pane is not watching, so the server would count the browser as idle and close it (the page and its forms
+	// with it). While it is only hidden, tell the server now and then that the user still has it.
+	const running = state?.status === "running";
+	useEffect(() => {
+		if (visible || !running || !client || conn !== "open") return;
+		const timer = setInterval(() => void browserCall("keepalive").catch(() => {}), KEEPALIVE_MS);
+		return () => clearInterval(timer);
+	}, [visible, running, client, conn]);
 
 	// Self-heal: a running browser always has a tab on screen. If this view's copy says otherwise (it missed an
 	// update), fetch the whole state again.

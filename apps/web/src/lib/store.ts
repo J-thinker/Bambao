@@ -1177,7 +1177,7 @@ export async function setContextMode(mode: ContextMode): Promise<void> {
 /** `ready`: a chat already made in the background for exactly these choices (see `prepareWorkspace`). */
 export async function createSession(cwd?: string, ready?: SessionSnapshot): Promise<void> {
 	const snap = ready ?? (await call((c) => c.rpc("session.create", createParams(cwd).params)));
-	if (snap) activate(snap);
+	if (snap) activateCreated(snap);
 }
 
 /**
@@ -1668,7 +1668,7 @@ async function prepareChat(path: string, prev: State["session"], preparedChat?: 
 			return false;
 		}
 		const id = snap.id;
-		activate(snap);
+		activateCreated(snap);
 		const current = () => active() && get().session?.id === id;
 		set({ draftModel: null, draftPermission: defaultPermission(), draftMode: null, draftThinking: null });
 		stage = "modes.override";
@@ -1934,11 +1934,24 @@ let nextToolId = 0;
 /** Share even an in-flight open across a hide/show cycle. Closing the tab owns the shell's lifetime. */
 export const terminalIds = new Map<string, Promise<string>>();
 
+let terminalFocus: { id: string; at: number } | null = null;
+/**
+ * The terminal takes the keyboard only when the user just asked for it (opened it, or picked its tab), never when its
+ * panel comes back into view because a page was closed or the side panel was unfolded: the chat box keeps the focus then.
+ */
+export function takeTerminalFocus(id: string): boolean {
+	const ask = terminalFocus;
+	if (ask?.id !== id) return false;
+	terminalFocus = null;
+	return Date.now() - ask.at < 1000;
+}
+
 /** Open a terminal in the given folder (the current session's), or focus the one already open. */
 export function openTerminalTab(cwd: string): void {
 	set((s) => {
 		const old = s.workbench.tabs.find((t) => t.kind === "terminal");
 		const id = old?.id ?? `terminal:${++nextToolId}`;
+		terminalFocus = { id, at: Date.now() };
 		return { workbench: { ...s.workbench, tabs: old ? s.workbench.tabs : [...s.workbench.tabs, { id, kind: "terminal", cwd }], active: id, collapsed: false } };
 	});
 }
@@ -1997,6 +2010,7 @@ export function closeWorkbenchTab(id: string): void {
 }
 
 export function activateWorkbenchTab(id: string): void {
+	if (get().workbench.tabs.find((t) => t.id === id)?.kind === "terminal") terminalFocus = { id, at: Date.now() };
 	set((s) => ({ workbench: { ...s.workbench, active: id } }));
 }
 
@@ -2019,7 +2033,10 @@ export function toggleWorkbenchKind(kind: "terminal" | "folder" | "browser" | "a
 		else openBrowserTab();
 		return;
 	}
-	if (wb.collapsed || wb.active !== tab.id) set({ workbench: { ...wb, active: tab.id, collapsed: false } });
+	if (wb.collapsed || wb.active !== tab.id) {
+		if (tab.kind === "terminal") terminalFocus = { id: tab.id, at: Date.now() };
+		set({ workbench: { ...wb, active: tab.id, collapsed: false } });
+	}
 	else toggleWorkbenchPanel();
 }
 
@@ -2028,18 +2045,38 @@ export function toggleWorkbenchKind(kind: "terminal" | "folder" | "browser" | "a
 const NO_WORKBENCH: WorkbenchUi = { tabs: [], active: null };
 const workbenches = new Map<string, WorkbenchUi>();
 let wbOwner = "draft";
+/** The chat that `session.create` just landed as: only it takes over the draft's panel (see `activateCreated`). */
+let handoffTo: string | null = null;
+
+/** Activate a chat that `session.create` made for the draft. This is the one place the draft's panel moves into a conversation. */
+function activateCreated(snap: SessionSnapshot): void {
+	withWorkbenchHandoff(snap.id, () => activate(snap));
+}
+
+/** Runs `land`, which makes chat `id` the open one, as the landing of a chat created for the draft. */
+export function withWorkbenchHandoff(id: string, land: () => void): void {
+	handoffTo = id;
+	try {
+		land();
+	} finally {
+		handoffTo = null;
+	}
+}
+
 useStore.subscribe((s) => {
 	// While another conversation is on its way there is no session; keep what is shown until it lands.
 	const key = s.session?.id ?? (s.opening ? undefined : "draft");
 	if (key === undefined || key === wbOwner) return;
 	const prev = wbOwner;
 	wbOwner = key;
-	// A new chat inherits the draft's tabs. Transfer rather than copy: the next blank
-	// draft must not share a terminal (or unsent commands) with this conversation.
+	// Opening an old chat from the draft must not take the draft's terminal along: only a chat that session.create
+	// made for the draft inherits its tabs. Otherwise the draft keeps them for when the user comes back.
+	const handoff = prev === "draft" && key !== "draft" && handoffTo === key;
 	const saved = workbenches.get(key);
 	workbenches.delete(key);
-	if (prev !== "draft" || saved) workbenches.set(prev, s.workbench);
-	const next = saved ?? (prev === "draft" ? s.workbench : NO_WORKBENCH);
+	// A handed-over panel moves, it is not copied: the next blank draft must not share a terminal (or unsent commands).
+	if (!handoff) workbenches.set(prev, s.workbench);
+	const next = handoff ? s.workbench : (saved ?? NO_WORKBENCH);
 	if (next !== s.workbench) useStore.setState({ workbench: next });
 	// The browser is shared, so bring forward the page this conversation was working on. Told even without a browser
 	// tab yet: it also says whose panel is on screen, so other chats' browsing does not take it over.
