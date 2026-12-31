@@ -56,6 +56,16 @@ export function useVisualViewport(): { top: number; height: number } {
 }
 
 /**
+ * Whether the on-screen keyboard is showing. A focused field is not proof: Android's back key hides the keyboard and
+ * leaves the focus where it was. The keyboard counts as shown when the visual viewport is shorter than the layout
+ * viewport, or when `installKeyboardInset` published an inset (the Android app shrinks its WebView instead).
+ */
+export function keyboardShown(): boolean {
+	const vv = window.visualViewport;
+	return !!document.documentElement.style.getPropertyValue("--keyboard-inset") || (!!vv && window.innerHeight - vv.height > 100);
+}
+
+/**
  * Keeps the whole app above the on-screen keyboard. When the keyboard shrinks only the visual viewport, `#root` is
  * sized to it (and moved with it on iOS, which scrolls the page), so the focused input is never covered.
  */

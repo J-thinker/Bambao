@@ -18,9 +18,9 @@ function setup(coarse: boolean) {
 		visualViewport: { height: 800, offsetTop: 0, addEventListener: (n: string, f: () => void) => (vvListeners[n] = f), removeEventListener: noop },
 	};
 	vi.stubGlobal("window", win);
-	vi.stubGlobal("requestAnimationFrame", (f: () => void) => (f(), 1));
+	vi.stubGlobal("requestAnimationFrame", (f: () => void) => (f(), 0));
 	vi.stubGlobal("document", {
-		documentElement: { style: { setProperty: (k: string, v: string) => props.set(k, v), removeProperty: (k: string) => props.delete(k) } },
+		documentElement: { style: { setProperty: (k: string, v: string) => props.set(k, v), removeProperty: (k: string) => props.delete(k), getPropertyValue: (k: string) => props.get(k) ?? "" } },
 		activeElement: { matches: () => true },
 	});
 	return { win, props, vvListeners };
@@ -49,5 +49,30 @@ describe("keyboard inset", () => {
 		win.innerHeight = 450;
 		vvListeners.resize?.();
 		expect(props.has("--keyboard-inset")).toBe(false);
+	});
+
+	it("knows whether the keyboard is showing, not just whether a field has the focus", async () => {
+		const { win, props, vvListeners } = setup(true);
+		const { installKeyboardInset, keyboardShown } = await import("../src/lib/viewport.ts");
+		installKeyboardInset();
+		expect(keyboardShown()).toBe(false);
+		// iOS and Chrome: only the visual viewport shrinks.
+		win.visualViewport.height = 450;
+		vvListeners.resize?.();
+		expect(keyboardShown()).toBe(true);
+		win.visualViewport.height = 800;
+		vvListeners.resize?.();
+		// The Android app shrinks the whole WebView: the inset is all there is to go by.
+		win.visualViewport.height = 450;
+		win.innerHeight = 450;
+		vvListeners.resize?.();
+		expect(props.get("--keyboard-inset")).toBe("350px");
+		expect(keyboardShown()).toBe(true);
+		// Back key: the keyboard goes, the focused field stays (the stub's activeElement is still a field).
+		win.visualViewport.height = 800;
+		win.innerHeight = 800;
+		vvListeners.resize?.();
+		expect(props.has("--keyboard-inset")).toBe(false);
+		expect(keyboardShown()).toBe(false);
 	});
 });

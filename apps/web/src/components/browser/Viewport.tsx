@@ -5,6 +5,7 @@ import clsx from "clsx";
 import { Check, Copy, ExternalLink, Link2, RotateCw, ArrowLeft, ArrowRight, ClipboardPaste, TextSelect, ImageIcon } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { isTouchPrimary } from "../../lib/backend.ts";
+import { keyboardShown } from "../../lib/viewport.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { defineMessages, useT } from "../../lib/i18n.ts";
 import { liftFor } from "./lift.ts";
@@ -190,12 +191,23 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 			const covered = Math.max(window.innerHeight - (vv.offsetTop + vv.height), Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--keyboard-inset")) || 0);
 			set(liftFor(c.getBoundingClientRect().top + liftRef.current, L.oy, L.scale, field, vv.offsetTop + vv.height, covered));
 		};
+		// `installKeyboardInset` publishes `--keyboard-inset` in an animation frame after the same event. Reading it
+		// in the listener itself gets the old value (the Android app, which shrinks its WebView, has nothing else
+		// to go by), so measure one frame later.
+		let frame = 0;
+		const later = () => {
+			cancelAnimationFrame(frame);
+			frame = requestAnimationFrame(fit);
+		};
 		fit();
-		vv.addEventListener("resize", fit);
-		vv.addEventListener("scroll", fit);
+		vv.addEventListener("resize", later);
+		vv.addEventListener("scroll", later);
+		window.addEventListener("resize", later);
 		return () => {
-			vv.removeEventListener("resize", fit);
-			vv.removeEventListener("scroll", fit);
+			cancelAnimationFrame(frame);
+			vv.removeEventListener("resize", later);
+			vv.removeEventListener("scroll", later);
+			window.removeEventListener("resize", later);
 		};
 	}, [field]);
 
@@ -310,7 +322,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 		softPointer.current = e.pointerType === "touch" || e.pointerType === "pen" || isTouchPrimary();
 		// With the keyboard open, hold on to it until the page says whether this tap hit a field: dropping the focus
 		// first closed the keyboard and opened it again for the next field, or for a tap that only moved the caret.
-		const keyboardOpen = softPointer.current && !locked && document.activeElement === typing.current;
+		// A focused input alone does not mean that: the back key hides the keyboard and leaves the focus.
+		const keyboardOpen = softPointer.current && !locked && document.activeElement === typing.current && keyboardShown();
 		if (keyboardOpen) tap.current = null;
 		else focusPage();
 		if (locked) return;
@@ -406,7 +419,10 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ta
 				if (held) focusPage();
 				return;
 			}
-			if (!held) typing.current?.focus({ preventScroll: true });
+			// The focus can outlive the keyboard (back key): blur first, or focus() would change nothing.
+			const shown = keyboardShown();
+			if (held && !shown) typing.current?.blur();
+			if (!held || !shown) typing.current?.focus({ preventScroll: true });
 			setField(rect ?? null);
 		});
 	};
