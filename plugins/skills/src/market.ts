@@ -22,6 +22,7 @@ export const DEFAULT_SOURCES = [
 	"K-Dense-AI/claude-scientific-skills",
 	"jeffallan/claude-skills",
 	"wshobson/agents",
+	"J-thinker/ccLoad",
 	// Repositories that lead the skills.sh directory (the directory itself is searchable from the market page).
 	"vercel-labs/skills",
 	"vercel-labs/agent-browser",
