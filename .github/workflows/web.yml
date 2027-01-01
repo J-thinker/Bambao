@@ -1,0 +1,45 @@
+name: Build web
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["fork-web"]
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm --filter @bambao/web build
+
+      - name: Check the server and web UI
+        run: |
+          export BAMBAO_HOST=127.0.0.1 BAMBAO_PORT=0 BAMBAO_HOME="$RUNNER_TEMP/bambao-home" PI_CODING_AGENT_DIR="$RUNNER_TEMP/agent"
+          node apps/server/src/main.ts > server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do grep -q '^BAMBAO_READY ' server.log && break; kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+          port=$(awk '/^BAMBAO_READY / { print $2; exit }' server.log)
+          test -n "$port" || { tail -n 50 server.log; exit 1; }
+          curl -fsS "http://127.0.0.1:$port/api/health"
+          curl -fsS "http://127.0.0.1:$port/" -o /dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bambao-web
+          path: apps/web/dist
+          if-no-files-found: error
+          retention-days: 3
