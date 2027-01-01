@@ -4,6 +4,8 @@ on:
   workflow_dispatch:
   push:
     branches: ["fork-web"]
+    # Keep web releases separate from the upstream desktop release's v* tags.
+    tags: ["web-*"]
 
 permissions:
   contents: read
@@ -23,10 +25,33 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - name: Set the web release version
+        if: startsWith(github.ref, 'refs/tags/web-')
+        shell: bash
+        run: |
+          # Vite and the server read the same version. Stamp the runner's copy only.
+          [[ $GITHUB_REF_NAME =~ ^web-v?([0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?)$ ]] || { echo 'Expected web-X.Y.Z or web-X.Y.Z-N' >&2; exit 1; }
+          config=apps/desktop/src-tauri/tauri.conf.json
+          jq --arg version "${BASH_REMATCH[1]}" '.version = $version' "$config" > "$RUNNER_TEMP/tauri.conf.json"
+          mv "$RUNNER_TEMP/tauri.conf.json" "$config"
+
       - run: pnpm --filter @bambao/web build
 
-      - name: Check the server and web UI
+      - name: Package the web server
+        shell: bash
         run: |
+          # Only ship tracked sources. The server imports its version from tauri.conf.json.
+          git ls-files -z LICENSE package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json \
+            apps/desktop/src-tauri/tauri.conf.json {apps/server,packages/*,plugins/*}/{package.json,tsconfig.json,src} \
+            plugins/*/assets plugins/*/drivers |
+            tar -czf bambao-web.tar.gz --owner=0 --group=0 --transform='s,^,bambao-web/,' \
+              --null -T - apps/web/dist -C packaging/web INSTALL.md
+
+      - name: Check the packaged server and web UI
+        run: |
+          tar -xzf bambao-web.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/bambao-web"
+          pnpm install --frozen-lockfile
           export BAMBAO_HOST=127.0.0.1 BAMBAO_PORT=0 BAMBAO_HOME="$RUNNER_TEMP/bambao-home" PI_CODING_AGENT_DIR="$RUNNER_TEMP/agent"
           node apps/server/src/main.ts > server.log 2>&1 &
           pid=$!
@@ -35,11 +60,36 @@ jobs:
           port=$(awk '/^BAMBAO_READY / { print $2; exit }' server.log)
           test -n "$port" || { tail -n 50 server.log; exit 1; }
           curl -fsS "http://127.0.0.1:$port/api/health"
-          curl -fsS "http://127.0.0.1:$port/" -o /dev/null
+          curl -fsS "http://127.0.0.1:$port/" | cmp - apps/web/dist/index.html
 
       - uses: actions/upload-artifact@v4
         with:
-          name: bambao-web
-          path: apps/web/dist
+          name: bambao-web.tar.gz
+          path: bambao-web.tar.gz
+          compression-level: 0
           if-no-files-found: error
           retention-days: 3
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: web
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bambao-web.tar.gz
+
+      - name: Publish the web server
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" bambao-web.tar.gz --clobber
+          else
+            tar -xOzf bambao-web.tar.gz bambao-web/INSTALL.md > INSTALL.md
+            gh release create "$GITHUB_REF_NAME" bambao-web.tar.gz --verify-tag --latest \
+              --title "Bambao Web $GITHUB_REF_NAME" --notes-file INSTALL.md
+          fi
