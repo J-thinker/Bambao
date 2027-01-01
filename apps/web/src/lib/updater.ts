@@ -2,6 +2,7 @@ import type { Update } from "@tauri-apps/plugin-updater";
 import { create } from "zustand";
 import { isAndroid, isDesktopShell, isTauri, loadMode, localSupported, restartLocalBackend } from "./backend.ts";
 import { usePrefs } from "./prefs.ts";
+import { REPO, REPO_URL } from "./star.ts";
 import { useStore } from "./store.ts";
 import { isNewer, isPrerelease } from "./version.ts";
 
@@ -53,11 +54,11 @@ let apkUrls: string[] = [];
 /** Longest a download may go without receiving anything before the next source is tried. */
 const STALL_MS = 30_000;
 
-const RELEASES_PAGE = "https://github.com/Mouseww/Bambao/releases/";
+const RELEASES_PAGE = `${REPO_URL}/releases/`;
 const LATEST_MANIFEST = `${RELEASES_PAGE}latest/download/latest.json`;
-const RELEASES_API = "https://api.github.com/repos/Mouseww/Bambao/releases/latest";
+const RELEASES_API = `https://api.github.com/repos/${REPO}/releases/latest`;
 /** Includes pre-releases, which `/releases/latest` never returns. */
-const RELEASES_LIST_API = "https://api.github.com/repos/Mouseww/Bambao/releases?per_page=20";
+const RELEASES_LIST_API = `https://api.github.com/repos/${REPO}/releases?per_page=20`;
 
 interface GhRelease {
 	tag_name?: string;
@@ -80,6 +81,18 @@ async function githubJson<T>(url: string): Promise<T> {
 function releaseAsset(release: GhRelease | null, match: (name: string) => boolean): string | undefined {
 	const url = release?.assets?.find((a) => match(a.name))?.browser_download_url;
 	return url?.startsWith(RELEASES_PAGE) ? url : undefined;
+}
+
+/** Standalone web packages have no native updater. Offer the fork's archive for manual replacement. */
+export async function checkWebRelease(current: string): Promise<{ version: string; url: string } | null> {
+	const res = await fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" }, redirect: "error", signal: AbortSignal.timeout(15_000) });
+	if (!res.ok) throw new Error(`GitHub ${res.status}`);
+	const release = (await res.json()) as GhRelease;
+	const version = release.tag_name?.match(/^web-v?(\d+\.\d+\.\d+(?:-\d+)?)$/)?.[1];
+	const archive = "bambao-web.tar.gz";
+	const url = releaseAsset(release, (name) => name === archive);
+	if (release.draft || !version || url !== `${RELEASES_PAGE}download/${release.tag_name}/${archive}`) throw new Error("No published Bambao Web package");
+	return isNewer(version, current) ? { version, url } : null;
 }
 
 /** The newest published release by version, previews included. */

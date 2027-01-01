@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ServerUpdateView } from "@bambao/protocol";
 import { isDesktopShell, loadMode } from "../lib/backend.ts";
 import { defineMessages, useT } from "../lib/i18n.ts";
+import { openExternal } from "../lib/links.ts";
 import { usePrefs } from "../lib/prefs.ts";
 import { useStore } from "../lib/store.ts";
+import { checkWebRelease } from "../lib/updater.ts";
 import { Row, Section } from "./SettingsView.tsx";
 import { Button } from "./ui.tsx";
 
@@ -11,10 +13,10 @@ const M = defineMessages({
 	zh: {
 		title: "服务端更新",
 		label: "更新所连接的服务端",
-		hint: "当前连接的服务端由桌面应用托管，可以从这里直接检查并更新它（更新后它所在的应用会重启，进行中的任务将被中断）。服务端版本：{v}",
-		unknownVersion: "未知",
+		hint: "更新会重启服务端，中断进行中的任务。服务端版本：{v}",
 		check: "检查更新",
-		unmanaged: "此服务端没有桌面应用托管，需在服务端设置 BAMBAO_UPDATE_COMMAND（或源码部署时设 BAMBAO_SELF_UPDATE=1）后才能从这里更新。",
+		unmanaged: "服务端版本：{v}。可检查并下载 Web 发行包，下载后需手动换版。Git 部署可设置 BAMBAO_SELF_UPDATE=1 开启自更新。",
+		download: "下载 Web 包",
 		checking: "正在检查…",
 		uptodate: "服务端已是最新版本。",
 		available: "服务端有新版本 {v}",
@@ -26,10 +28,10 @@ const M = defineMessages({
 	en: {
 		title: "Server update",
 		label: "Update the connected server",
-		hint: "The connected server is hosted by a desktop app, so you can check for and install its update from here (the app restarts and running tasks are interrupted). Server version: {v}",
-		unknownVersion: "unknown",
+		hint: "Updating restarts the server and interrupts running tasks. Server version: {v}",
 		check: "Check for updates",
-		unmanaged: "This server is not hosted by a desktop app. Set BAMBAO_UPDATE_COMMAND (or BAMBAO_SELF_UPDATE=1 for a git checkout) on it to update from here.",
+		unmanaged: "Server version: {v}. Check for a Web release and install the download manually. Git checkouts can enable self-updates with BAMBAO_SELF_UPDATE=1.",
+		download: "Download Web package",
 		checking: "Checking…",
 		uptodate: "The server is up to date.",
 		available: "Server update {v} is available",
@@ -45,7 +47,8 @@ export function ServerUpdateSection() {
 	const t = useT(M);
 	const conn = useStore((s) => s.conn);
 	const preview = usePrefs((s) => s.previewChannel);
-	const [view, setView] = useState<ServerUpdateView | null>(null);
+	const hostVersion = useStore((s) => s.hostInfo?.version);
+	const [view, setView] = useState<(ServerUpdateView & { downloadUrl?: string }) | null>(null);
 	const [installing, setInstalling] = useState(false);
 	const alive = useRef(true);
 	// The app's own server is updated together with the app, by the row above.
@@ -72,10 +75,10 @@ export function ServerUpdateSection() {
 
 	const busy = view?.phase === "checking" || view?.phase === "installing" || installing;
 	useEffect(() => {
-		if (!busy || ownServer) return;
+		if (!busy || ownServer || !view?.managed) return;
 		const timer = setInterval(() => void refresh(), 1000);
 		return () => clearInterval(timer);
-	}, [busy, ownServer, refresh]);
+	}, [busy, ownServer, view?.managed, refresh]);
 
 	// The server went away to restart: once it is back, the update is over.
 	useEffect(() => {
@@ -83,20 +86,17 @@ export function ServerUpdateSection() {
 	}, [installing, conn, view?.phase]);
 
 	if (ownServer || !view) return null;
-	if (!view.managed)
-		return (
-			<Section title={t("title")}>
-				<Row label={t("label")} hint={t("unmanaged")}>
-					<Button variant="outline" disabled>
-						{t("update")}
-					</Button>
-				</Row>
-			</Section>
-		);
+	const version = view.version ?? hostVersion ?? __APP_VERSION__;
 	const call = async (method: "server.update.check" | "server.update.install") => {
 		const client = useStore.getState().client;
 		if (!client) return;
 		try {
+			if (!view.managed) {
+				setView({ ...view, phase: "checking" });
+				const release = await checkWebRelease(version);
+				if (alive.current) setView({ ...view, phase: release ? "available" : "uptodate", latest: release?.version, downloadUrl: release?.url });
+				return;
+			}
 			setView(method === "server.update.check" ? await client.rpc(method, { preview }) : await client.rpc(method, {}));
 			if (method === "server.update.install") setInstalling(true);
 		} catch (e) {
@@ -115,13 +115,13 @@ export function ServerUpdateSection() {
 						? view.received > 0 || view.total ? t("downloading", { p: pct }) : t("restarting")
 						: view.phase === "error"
 							? t("failed", { e: view.error ?? "" })
-							: t("hint", { v: view.version ?? t("unknownVersion") });
+							: t(view.managed ? "hint" : "unmanaged", { v: version });
 	return (
 		<Section title={t("title")}>
 			<Row label={t("label")} hint={status}>
 				{view.phase === "available" ? (
-					<Button variant="primary" onClick={() => void call("server.update.install")}>
-						{t("update")}
+					<Button variant="primary" onClick={() => void (view.downloadUrl ? openExternal(view.downloadUrl) : call("server.update.install"))}>
+						{t(view.downloadUrl ? "download" : "update")}
 					</Button>
 				) : (
 					<Button variant="outline" disabled={busy} onClick={() => void call("server.update.check")}>

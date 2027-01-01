@@ -11,8 +11,8 @@ use serde::Serialize;
 const SOURCE_LIST: &str = "https://hubp.tbedu.top/nodes.json";
 /// Used when the online list cannot be read.
 const FALLBACK_HOSTS: &[&str] = &["gh-proxy.com", "ghproxy.net", "gh.dpik.top", "github.tbap.top", "ghfile.geekertao.top"];
-const RELEASES_PAGE: &str = "https://github.com/Mouseww/Bambao/releases/";
-const RELEASES_API: &str = "https://api.github.com/repos/Mouseww/Bambao/releases";
+const RELEASES_PAGE: &str = "https://github.com/J-thinker/Bambao/releases/";
+const RELEASES_API: &str = "https://api.github.com/repos/J-thinker/Bambao/releases";
 
 /// Mirrors probed at the same time, and how many such rounds before giving up on them.
 const BATCH: usize = 8;
@@ -163,7 +163,7 @@ mod tests {
 
     #[test]
     fn only_github_urls_go_through_a_mirror() {
-        let url = "https://github.com/Mouseww/Bambao/releases/download/v1/x.exe";
+        let url = "https://github.com/J-thinker/Bambao/releases/download/v1/x.exe";
         assert_eq!(through("https://m.example/", url), format!("https://m.example/{url}"));
         assert_eq!(through("", url), url);
         assert_eq!(through("https://m.example/", "https://other.example/x"), "https://other.example/x");

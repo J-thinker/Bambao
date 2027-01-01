@@ -9,9 +9,9 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::{mirrors, Backend};
 
-const RELEASES_PAGE: &str = "https://github.com/Mouseww/Bambao/releases/";
-const LATEST_MANIFEST: &str = "https://github.com/Mouseww/Bambao/releases/latest/download/latest.json";
-const RELEASES_LIST_API: &str = "https://api.github.com/repos/Mouseww/Bambao/releases?per_page=20";
+const RELEASES_PAGE: &str = "https://github.com/J-thinker/Bambao/releases/";
+const LATEST_MANIFEST: &str = "https://github.com/J-thinker/Bambao/releases/latest/download/latest.json";
+const RELEASES_LIST_API: &str = "https://api.github.com/repos/J-thinker/Bambao/releases?per_page=20";
 /// One download attempt through one source.
 const DOWNLOAD_LIMIT: Duration = Duration::from_secs(15 * 60);
 

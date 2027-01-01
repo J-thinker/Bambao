@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { cancelLogin, closeLoginDialog, checkinCenter, dismissCenterGuide, loadCenter, logoutCenter, redeemCenter, setGatewayHidden, startLogin, useCenter, useCenterGuide } from "../lib/center.ts";
 import { defineMessages, useT } from "../lib/i18n.ts";
 import { openExternal } from "../lib/links.ts";
+import { REPO_URL } from "../lib/star.ts";
 import { openSettings } from "../lib/store.ts";
 import { InviteCard } from "./InviteCard.tsx";
 import { Badge, Button, Field, Input, Modal, PageHeader } from "./ui.tsx";
@@ -174,6 +175,8 @@ export function AccountView() {
 		}
 	};
 	const checkin = status?.checkin;
+	// Center's minimum version still applies, but it may advertise a different distribution.
+	const releases = `${REPO_URL}/releases/`;
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -182,21 +185,17 @@ export function AccountView() {
 				{status?.version?.mustUpdate && (
 					<div className="rounded-lg border border-rose-400/30 bg-rose-400/8 px-3.5 py-2.5 text-sm text-rose-400">
 						{t("mustUpdate")}
-						{status.version.downloadUrl && (
-							<button type="button" className="ml-2 underline" onClick={() => void openExternal(status.version?.downloadUrl ?? "")}>
-								{t("download")}
-							</button>
-						)}
+						<button type="button" className="ml-2 underline" onClick={() => void openExternal(`${releases}latest`)}>
+							{t("download")}
+						</button>
 					</div>
 				)}
-				{!status?.version?.mustUpdate && status?.version?.updateAvailable && status.version.latest && (
+				{!status?.version?.mustUpdate && status?.version?.updateAvailable && status.version.latest && status.version.downloadUrl?.startsWith(releases) && (
 					<div className="flex items-center gap-2 rounded-lg border border-sky-400/30 bg-sky-400/8 px-3.5 py-2.5 text-sm text-sky-400">
 						{t("update", { v: status.version.latest })}
-						{status.version.downloadUrl && (
-							<button type="button" className="underline" onClick={() => void openExternal(status.version?.downloadUrl ?? "")}>
-								{t("download")}
-							</button>
-						)}
+						<button type="button" className="underline" onClick={() => void openExternal(`${releases}latest`)}>
+							{t("download")}
+						</button>
 					</div>
 				)}
 				{status?.offline && <div className="rounded-lg border border-ink-700 bg-ink-900/60 px-3.5 py-2.5 text-sm text-ink-300">{t("offline")}</div>}

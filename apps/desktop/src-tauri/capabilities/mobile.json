@@ -10,8 +10,8 @@
     {
       "identifier": "opener:allow-open-url",
       "allow": [
-        { "url": "https://github.com/Mouseww/Bambao/releases/**" },
-        { "url": "https://*/https://github.com/Mouseww/Bambao/releases/**" }
+        { "url": "https://github.com/J-thinker/Bambao/releases/**" },
+        { "url": "https://*/https://github.com/J-thinker/Bambao/releases/**" }
       ]
     }
   ]

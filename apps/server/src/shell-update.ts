@@ -20,6 +20,8 @@ interface ShellReply {
 const CHECK_LIMIT_MS = 90_000;
 /** After a finished download the app stops this server; silence beyond this means the install failed. */
 const INSTALL_STALL_MS = 5 * 60_000;
+/** The checkout may still have the original project as its default remote. */
+const WEB_SOURCE = ["https://github.com/J-thinker/Bambao.git", "refs/heads/fork-web"];
 
 /**
  * Updating the server of a desktop app from any client: a browser on the same machine, or another device's app. The server
@@ -77,14 +79,14 @@ export class ShellUpdate {
 		return this.get();
 	}
 
-	/** With a custom command the server cannot tell what is new, so it offers the update whenever asked. Otherwise: is origin ahead? */
+	/** With a custom command the server cannot tell what is new, so it offers the update whenever asked. Otherwise: is fork-web ahead? */
 	private async selfCheck(): Promise<void> {
 		if (this.env.BAMBAO_UPDATE_COMMAND?.trim()) return void this.set({ phase: "available", latest: undefined, notes: undefined });
 		try {
-			await run("git", ["fetch", "--quiet"]);
-			const behind = Number((await run("git", ["rev-list", "--count", "HEAD..@{u}"])).trim());
+			await run("git", ["fetch", "--quiet", ...WEB_SOURCE]);
+			const behind = Number((await run("git", ["rev-list", "--count", "HEAD..FETCH_HEAD"])).trim());
 			if (!behind) return void this.set({ phase: "uptodate" });
-			const log = await run("git", ["log", "--format=%s", "-n", "10", "HEAD..@{u}"]);
+			const log = await run("git", ["log", "--format=%s", "-n", "10", "HEAD..FETCH_HEAD"]);
 			this.set({ phase: "available", latest: `+${behind}`, notes: log.trim() });
 		} catch (e) {
 			this.set({ phase: "error", error: e instanceof Error ? e.message : String(e) });
@@ -97,7 +99,7 @@ export class ShellUpdate {
 			const cmd = this.env.BAMBAO_UPDATE_COMMAND?.trim();
 			if (cmd) await run(cmd, [], true);
 			else {
-				await run("git", ["pull", "--ff-only"]);
+				await run("git", ["pull", "--ff-only", ...WEB_SOURCE]);
 				await run("pnpm", ["install", "--frozen-lockfile"]);
 				if (existsSync(join(ROOT, "apps/web/package.json"))) await run("pnpm", ["--filter", "@bambao/web", "build"]);
 			}
