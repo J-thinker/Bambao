@@ -82,10 +82,10 @@ export function SidebarSettings() {
 	// The same entries, in the same default order, as the sidebar builds them.
 	const catalog = useMemo<CatalogEntry[]>(
 		() => [
-			{ key: "focus", label: t("focus"), home: "main" as const },
-			...(pluginActive(plugins, "groups") ? [{ key: "groups", label: t("groups"), home: "main" as const }] : []),
-			...(pluginActive(plugins, "studio") ? [{ key: "studio", label: t("studio"), home: "main" as const }] : []),
-			{ key: "knowledge", label: t("knowledge"), home: "main" as const },
+			{ key: "focus", label: t("focus"), home: "more" as const },
+			...(pluginActive(plugins, "groups") ? [{ key: "groups", label: t("groups"), home: "more" as const }] : []),
+			...(pluginActive(plugins, "studio") ? [{ key: "studio", label: t("studio"), home: "more" as const }] : []),
+			{ key: "knowledge", label: t("knowledge"), home: "more" as const },
 			{ key: "memory", label: t("memory"), home: "more" as const },
 			{ key: "connectors", label: t("connectors"), home: "more" as const },
 			...(pluginActive(plugins, "automations") ? [{ key: "automations", label: t("automations"), home: "more" as const }] : []),

@@ -46,9 +46,9 @@ const HIDDEN_EVENT = "bambao:pet-hidden";
 
 export function loadHidden(): boolean {
 	try {
-		return localStorage.getItem(HIDDEN_KEY) === "1";
+		return localStorage.getItem(HIDDEN_KEY) !== "0";
 	} catch {
-		return false;
+		return true;
 	}
 }
 
@@ -73,5 +73,5 @@ function subscribeHidden(cb: () => void): () => void {
 }
 
 export function usePetHidden(): boolean {
-	return useSyncExternalStore(subscribeHidden, loadHidden, () => false);
+	return useSyncExternalStore(subscribeHidden, loadHidden, () => true);
 }

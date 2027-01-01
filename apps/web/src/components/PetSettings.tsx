@@ -459,7 +459,7 @@ export function PetSettings() {
 					</Section>
 					<Section title={t("steward")}>
 						<Row label={t("jarvis")} hint={t("jarvisHint")}>
-							<Toggle checked={s?.jarvis ?? true} disabled={!s} onChange={(jarvis) => void set({ jarvis })} />
+							<Toggle checked={s?.jarvis ?? false} disabled={!s} onChange={(jarvis) => void set({ jarvis })} />
 						</Row>
 						<Row label={t("autonomy")} hint={t(`${level}Hint`)}>
 							<Segmented
@@ -477,7 +477,7 @@ export function PetSettings() {
 							{t("autonomyHint")}
 						</div>
 						<Row label={t("patrol")} hint={t("patrolHint")}>
-							<Toggle checked={s?.patrol ?? true} disabled={!s} onChange={(patrol) => void set({ patrol })} />
+							<Toggle checked={s?.patrol ?? false} disabled={!s} onChange={(patrol) => void set({ patrol })} />
 						</Row>
 						<Row label={t("every")}>
 							<Input type="number" min={1} max={50} value={s?.patrolMinutes ?? 10} onChange={(e) => void set({ patrolMinutes: Number(e.target.value) })} className="w-24" />
@@ -568,7 +568,7 @@ export function PetSettings() {
 							<Toggle checked={s?.bubbles ?? true} disabled={!s} onChange={(bubbles) => void set({ bubbles })} />
 						</Row>
 						<Row label={t("night")}>
-							<Toggle checked={s?.nightReminder ?? true} disabled={!s} onChange={(nightReminder) => void set({ nightReminder })} />
+							<Toggle checked={s?.nightReminder ?? false} disabled={!s} onChange={(nightReminder) => void set({ nightReminder })} />
 						</Row>
 						<Row label={t("inject")} hint={t("injectHint")}>
 							<Toggle checked={s?.inject ?? true} disabled={!s} onChange={(inject) => void set({ inject })} />

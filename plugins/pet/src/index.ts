@@ -471,6 +471,7 @@ export default definePlugin({
 			settings = next;
 			saveSettings();
 			jarvis.reschedule();
+			scheduleObserve();
 			changed();
 			return settings;
 		});
@@ -632,8 +633,14 @@ export default definePlugin({
 				observeBusy = false;
 			}
 		}
-		const observeTimer = setInterval(() => void observeOnce(), 60_000);
-		observeTimer.unref?.();
+		let observeTimer: ReturnType<typeof setInterval> | undefined;
+		function scheduleObserve() {
+			clearInterval(observeTimer);
+			if (!settings.jarvis || !settings.observe) return;
+			observeTimer = setInterval(() => void observeOnce(), 60_000);
+			observeTimer.unref?.();
+		}
+		scheduleObserve();
 
 		jarvis.start();
 		ctx.log.info(`desktop pet is on (${settings.petName}); home ${home}`);

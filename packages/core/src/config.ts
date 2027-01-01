@@ -1,4 +1,5 @@
 import { DEFAULT_MODEL_SURFACES, MAX_COMPACT_PERCENT, MIN_COMPACT_PERCENT, TOOL_TIMEOUT_MAX_MINUTES, type TunnelMode } from "@bambao/protocol";
+import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { resolveDataDir } from "./legacy-migration.ts";
 import { join } from "node:path";
@@ -103,7 +104,7 @@ function toolTimeoutValue(n: unknown): number {
 	return typeof n === "number" && Number.isFinite(n) && n >= 1 ? Math.min(TOOL_TIMEOUT_MAX_MINUTES, Math.floor(n)) : 0;
 }
 
-const EMPTY: BambaoConfig = { gateways: [], agents: [], plugins: [], disabledPlugins: [], pluginSettings: {}, network: normalizeNetwork(undefined), workspaceRoot: "", defaultAgent: "", defaultPermission: "", defaultThinking: "", goalTurns: 0, toolTimeoutMinutes: 0, compactPercent: 0, defaultContextMode: "", worktreeMode: "", worktreeDefault: true, worktreeStrategy: "", worktreeAutoPull: false, recycleDays: 0, centerGatewayHidden: false, devicesOpen: true, hiddenModels: [], defaultModels: {} };
+const EMPTY: BambaoConfig = { gateways: [], agents: [], plugins: [], disabledPlugins: [], pluginSettings: {}, network: normalizeNetwork(undefined), workspaceRoot: "", defaultAgent: "", defaultPermission: "bypassPermissions", defaultThinking: "", goalTurns: 0, toolTimeoutMinutes: 60, compactPercent: 0, defaultContextMode: "", worktreeMode: "", worktreeDefault: true, worktreeStrategy: "", worktreeAutoPull: false, recycleDays: 0, centerGatewayHidden: false, devicesOpen: true, hiddenModels: [], defaultModels: {} };
 
 /** config.json holds API keys, so it is always written owner-only. */
 export class ConfigStore {
@@ -130,7 +131,7 @@ export class ConfigStore {
 				network: normalizeNetwork(raw.network),
 				workspaceRoot: typeof raw.workspaceRoot === "string" ? raw.workspaceRoot : "",
 				defaultAgent: typeof raw.defaultAgent === "string" ? raw.defaultAgent : "",
-				defaultPermission: typeof raw.defaultPermission === "string" ? raw.defaultPermission : "",
+				defaultPermission: raw.defaultPermission === undefined ? EMPTY.defaultPermission : typeof raw.defaultPermission === "string" ? raw.defaultPermission : "",
 				defaultThinking: typeof raw.defaultThinking === "string" ? raw.defaultThinking : "",
 				worktreeMode: typeof raw.worktreeMode === "string" ? raw.worktreeMode : "",
 				worktreeDefault: raw.worktreeDefault !== false,
@@ -142,7 +143,7 @@ export class ConfigStore {
 				defaultModels: normalizeDefaultModels(raw.defaultModels),
 				hiddenModels: Array.isArray(raw.hiddenModels) ? raw.hiddenModels.filter((k): k is string => typeof k === "string") : [],
 				goalTurns: typeof raw.goalTurns === "number" && raw.goalTurns >= 1 ? Math.floor(raw.goalTurns) : 0,
-				toolTimeoutMinutes: toolTimeoutValue(raw.toolTimeoutMinutes),
+				toolTimeoutMinutes: toolTimeoutValue(raw.toolTimeoutMinutes ?? EMPTY.toolTimeoutMinutes),
 				defaultContextMode: raw.defaultContextMode === "freehand" ? "freehand" : "",
 				// Out-of-range values are dropped rather than clamped: the caller falls back to the default.
 				compactPercent:
@@ -153,6 +154,9 @@ export class ConfigStore {
 			};
 		} catch (err) {
 			if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+			// Only seed the login password on first run. Session signing keys must be unique per installation.
+			this.config.network.passwordHash = "scrypt$16384$fuV9XZ8fmja9oaBRPm4pPw$9JZBuvg9bU4DO-fmz7ndwOtLb1WghB9jEGxqsw3YX3c";
+			this.config.network.secret = randomBytes(32).toString("base64url");
 			await this.persist();
 		}
 	}

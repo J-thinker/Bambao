@@ -36,7 +36,7 @@ export const DEFAULT_ACCEPT_LANGUAGE = "en-US,en;q=0.9";
 
 export function defaultConfig(): VeilConfig {
 	return {
-		redaction: true,
+		redaction: false,
 		relay: false,
 		relayPort: 18787,
 		upstream: "",

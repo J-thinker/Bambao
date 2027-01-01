@@ -291,6 +291,7 @@ describe("BambaoHost RPC (characterization)", () => {
 		expect(typeof settings.autoCompaction).toBe("boolean");
 		expect(settings.workspaceRoot).toBe("");
 		expect(settings.defaultAgent).toBe("pi");
+		expect(settings.toolTimeoutMinutes).toBe(60);
 	});
 
 	it("settings.set stores the default agent of new chats and rejects unknown ones", async () => {
@@ -301,7 +302,7 @@ describe("BambaoHost RPC (characterization)", () => {
 	});
 
 	it("settings.set stores the default permission mode of new chats and rejects unknown ones", async () => {
-		expect((await host.call("settings.get", {})).defaultPermission).toBe("default");
+		expect((await host.call("settings.get", {})).defaultPermission).toBe("bypassPermissions");
 		expect((await host.call("settings.set", { defaultPermission: "plan" })).defaultPermission).toBe("plan");
 		expect((await host.call("settings.get", {})).defaultPermission).toBe("plan");
 		await expect(host.call("settings.set", { defaultPermission: "yolo" as never })).rejects.toMatchObject({ code: "unknownPermissionMode" });

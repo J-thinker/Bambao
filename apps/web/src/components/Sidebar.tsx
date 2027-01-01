@@ -808,10 +808,10 @@ export function Sidebar({ target, onDisconnect }: { target: BackendTarget; onDis
 	const rank = (key: string) => (order.indexOf(key) + 1 || order.length + 1);
 	const entry = (key: string, label: string, icon: NavEntry["icon"], on: boolean, run: () => void, home: NavPlace): NavEntry => ({ key, label, icon, on, run, place: place[key] ?? home });
 	const entries: NavEntry[] = [
-		entry("focus", t("focus"), PanelsTopLeft, view === "focus", () => setView("focus"), "main"),
-		...(pluginActive(plugins, "groups") ? [entry("groups", t("groups"), Users, view === "groups", () => setView("groups"), "main")] : []),
-		...(pluginActive(plugins, "studio") ? [entry("studio", t("studio"), PenLine, view === "studio", () => setView("studio"), "main")] : []),
-		entry("knowledge", t("knowledge"), BookOpen, view === "knowledge", () => setView("knowledge"), "main"),
+		entry("focus", t("focus"), PanelsTopLeft, view === "focus", () => setView("focus"), "more"),
+		...(pluginActive(plugins, "groups") ? [entry("groups", t("groups"), Users, view === "groups", () => setView("groups"), "more")] : []),
+		...(pluginActive(plugins, "studio") ? [entry("studio", t("studio"), PenLine, view === "studio", () => setView("studio"), "more")] : []),
+		entry("knowledge", t("knowledge"), BookOpen, view === "knowledge", () => setView("knowledge"), "more"),
 		entry("memory", t("memory"), Brain, view === "memory", () => setView("memory"), "more"),
 		entry("connectors", t("connectors"), Plug, false, () => openSettings("connectors"), "more"),
 		...tools.filter((x) => x.view !== "groups" && x.view !== "studio").map((x) => entry(x.view, x.label, x.icon, view === x.view, () => setView(x.view), "more")),

@@ -44,8 +44,9 @@ describe("pet plugin", () => {
 			stream: { publish: (_t: string, d: any) => published.push(d), watchers: () => 0, onWatch() {} },
 			onDispose() {},
 		};
-		fs.writeFileSync(path.join((fs.mkdirSync(dataDir, { recursive: true }), dataDir), "settings.json"), JSON.stringify({ jarvisDialog: false, patrol: false }));
 		await pet.setup(ctx);
+		expect(rpcs.get("settings")!({})).toMatchObject({ jarvis: false, patrol: false, observe: false, proactive: false, nightReminder: false });
+		rpcs.get("settings.set")!({ jarvis: true, jarvisDialog: false });
 		for (const n of ["device_status", "device_run", "device_cleanup", "pet_remember"]) expect(tools.has(n)).toBe(true);
 		const tctx = { hasUI: false, ui: {} } as any;
 
@@ -86,7 +87,7 @@ describe("device_cleanup", () => {
 		const dataDir = path.join(root, "pet");
 		fs.mkdirSync(path.join(temp, "sub"), { recursive: true });
 		fs.mkdirSync(dataDir, { recursive: true });
-		fs.writeFileSync(path.join(dataDir, "settings.json"), JSON.stringify({ jarvisDialog: false, patrol: false }));
+		fs.writeFileSync(path.join(dataDir, "settings.json"), JSON.stringify({ jarvis: true, jarvisDialog: false, patrol: false }));
 		const old = new Date(Date.now() - 10 * 86_400_000);
 		const stale = path.join(temp, "sub", "stale.tmp");
 		const fresh = path.join(temp, "fresh.tmp");

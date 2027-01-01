@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { Agent, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -103,6 +103,8 @@ async function waitReady(): Promise<void> {
 
 beforeAll(async () => {
 	home = mkdtempSync(join(tmpdir(), "prom-net-"));
+	// An existing installation without a password must stay local-only.
+	writeFileSync(join(home, "config.json"), "{}");
 	child = spawn(process.execPath, [entry], { env: { ...process.env, ...NO_PROXY_ENV, BAMBAO_PORT: String(MAIN), BAMBAO_HOME: home, BAMBAO_HOST: "127.0.0.1", BAMBAO_TOKEN: "" }, stdio: "ignore" });
 	await waitReady();
 }, 90_000);
@@ -131,17 +133,17 @@ describe("network access (end to end)", () => {
 
 	it("will not open LAN access without a password, and rejects weak passwords", async () => {
 		const c = (await connect(MAIN)) as Conn;
-		expect((await rpc(c, "network.set", { lan: true, port: LAN })).error).toMatch(/先设置登录密码/);
-		expect((await rpc(c, "network.set", { password: "short" })).error).toMatch(/至少/);
+		expect((await rpc(c, "network.set", { lan: true, port: LAN })).error).toBe("i18n:lanNeedsPassword");
+		expect((await rpc(c, "network.set", { password: "short" })).error).toBe("i18n:passwordTooShort|min=8");
 		await expect(http(LAN, "/api/health")).rejects.toBeDefined();
 		c.ws.close();
 	});
 
 	it("rejects bad ports and bad domains", async () => {
 		const c = (await connect(MAIN)) as Conn;
-		expect((await rpc(c, "network.set", { port: 80 })).error).toMatch(/1024/);
-		expect((await rpc(c, "network.set", { port: MAIN })).error).toMatch(/占用/);
-		expect((await rpc(c, "network.set", { allowedHosts: ["https://a.com"] })).error).toMatch(/域名格式/);
+		expect((await rpc(c, "network.set", { port: 80 })).error).toBe("i18n:portRange");
+		expect((await rpc(c, "network.set", { port: MAIN })).error).toBe("i18n:portOccupiedBySelf");
+		expect((await rpc(c, "network.set", { allowedHosts: ["https://a.com"] })).error).toMatch(/^i18n:allowlistHostInvalid\|/);
 		c.ws.close();
 	});
 
@@ -168,7 +170,7 @@ describe("network access (end to end)", () => {
 		const a = (await connect(LAN)) as Conn;
 		await a.next(type("hello"));
 		a.send({ type: "login", password: "wrong password!" });
-		expect(await a.next(type("login_failed"))).toMatchObject({ message: "密码不正确" });
+		expect(await a.next(type("login_failed"))).toMatchObject({ message: "i18n:loginWrongPassword" });
 		a.send({ type: "login", password: PASSWORD });
 		const ok = await a.next(type("auth_ok"));
 		const token = String(ok.token);
@@ -196,7 +198,7 @@ describe("network access (end to end)", () => {
 		await c.next(type("auth_ok"));
 		const set = await rpc(c, "network.set", { lan: false });
 		expect(set.ok).toBe(false);
-		expect(set.error).toMatch(/本机/);
+		expect(set.error).toBe("i18n:networkLocalOnly");
 		const get = await rpc(c, "network.get");
 		expect(get.data.canEdit).toBe(false);
 		c.ws.close();
@@ -257,11 +259,11 @@ describe("network access (end to end)", () => {
 			last = await c.next(type("login_failed"));
 			c.ws.close();
 		}
-		expect(String(last.message)).toMatch(/尝试次数过多/);
+		expect(String(last.message)).toMatch(/^i18n:loginTooMany\|wait=/);
 		const c = (await connect(LAN)) as Conn;
 		await c.next(type("hello"));
 		c.send({ type: "login", password: PASSWORD });
-		expect(String((await c.next(type("login_failed"))).message)).toMatch(/尝试次数过多/);
+		expect(String((await c.next(type("login_failed"))).message)).toMatch(/^i18n:loginTooMany\|wait=/);
 		c.ws.close();
 	}, 30_000);
 
@@ -333,13 +335,13 @@ describe("network access in the desktop setup (loopback + access token)", () => 
 		proc?.kill();
 	});
 
-	it("lets the local app set a password even though it is guarded by a token", async () => {
+	it("lets the local app change the initial password even though it is guarded by a token", async () => {
 		const c = (await connect(PORT)) as Conn;
 		expect(await c.next(type("hello"))).toMatchObject({ authRequired: true, login: "token", local: true });
 		c.send({ type: "auth", token: TOKEN });
 		await c.next(type("auth_ok"));
 		const status = await rpc(c, "network.get");
-		expect(status.data).toMatchObject({ managed: false, canEdit: true, passwordSet: false });
+		expect(status.data).toMatchObject({ managed: false, canEdit: true, passwordSet: true });
 		const set = await rpc(c, "network.set", { password: "desktop-pass-123" });
 		expect(set.ok).toBe(true);
 		expect(set.data).toMatchObject({ passwordSet: true });
