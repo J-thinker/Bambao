@@ -1281,8 +1281,14 @@ export function MessageList({
 	const [shownFrom, setShownFrom] = useState<number | null>(null);
 	const root = useRef<HTMLDivElement>(null);
 	const userAt = useMemo(() => messages.flatMap((m, i) => (m.role === "user" ? [i] : [])), [messages]);
-	const start = shownFrom === null ? (userAt.length > INITIAL_TURNS ? (userAt[userAt.length - INITIAL_TURNS] ?? 0) : 0) : Math.max(0, shownFrom - offset);
-	const hiddenLocal = userAt.filter((i) => i < start).length;
+	const windowStart = shownFrom === null ? (userAt.length > INITIAL_TURNS ? (userAt[userAt.length - INITIAL_TURNS] ?? 0) : 0) : Math.max(0, shownFrom - offset);
+	const hiddenLocal = userAt.filter((i) => i < windowStart).length;
+	// Include the local preamble with the first turn rather than offering to reveal zero turns.
+	const start = hiddenLocal ? windowStart : 0;
+	// The server counts raw messages, including quiet records before the first prompt. Only
+	// trust an exact match with the full rail; missing marks and split turns still need paging.
+	const firstPrompt = useStore((s) => s.session?.marks?.[0]?.at);
+	const hasEarlierPage = offset > 0 && !(firstPrompt === offset && messages[0]?.role === "user");
 	const results = new Map<string, ToolResultMessage>();
 	for (let i = start; i < messages.length; i++) {
 		const m = messages[i];
@@ -1302,7 +1308,7 @@ export function MessageList({
 		}
 	}
 	const waitingOnReply = Boolean(pending) || (streaming && messages[lastIndex]?.role === "user");
-	const more = start > 0 || offset > 0;
+	const more = start > 0 || hasEarlierPage;
 	// No `content-visibility` skipping of far-away messages: a skipped message only had a 140px estimate, and when it took its real
 	// height on a slight scroll (or the "far" boundary moved with each new message) the view jumped to earlier messages.
 	// Only a bounded number of turns is mounted anyway (INITIAL_TURNS, then MORE_TURNS per step), so stability wins over the saving.
@@ -1415,7 +1421,7 @@ export function MessageList({
 
 	const loading = useRef(false);
 	const showMore = useCallback(async () => {
-		if (loading.current) return;
+		if (!more || loading.current) return;
 		holdAnchoring();
 		if (start > 0) {
 			// Step back over MORE_TURNS user messages already in memory.
@@ -1435,7 +1441,7 @@ export function MessageList({
 		} finally {
 			loading.current = false;
 		}
-	}, [start, messages, offset, onLoadEarlier, holdAnchoring]);
+	}, [more, start, messages, offset, onLoadEarlier, holdAnchoring]);
 	const sentinel = useRef<HTMLDivElement>(null);
 	// Earlier turns load only because of something the user does: scrolling up, paging up, dragging the scrollbar or touching.
 	// Layout drift (skipped messages taking their real height, content arriving, a message being sent) must never count, or the
@@ -1522,7 +1528,7 @@ export function MessageList({
 			{more && (
 				<div ref={sentinel} className="flex justify-center">
 					<button type="button" onClick={() => void showMore()} className="rounded-md px-3 py-1 text-xs text-ink-500 hover:bg-ink-800 hover:text-ink-200">
-						{offset > 0 ? t("earlierMore") : t("earlier", { n: hiddenLocal })}
+						{hasEarlierPage ? t("earlierMore") : t("earlier", { n: hiddenLocal })}
 					</button>
 				</div>
 			)}
