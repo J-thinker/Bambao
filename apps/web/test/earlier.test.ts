@@ -84,6 +84,25 @@ describe("a conversation opened with only its latest turns", () => {
 		expect(calls.find((c) => c.method === "message.delete")?.params.ref).toEqual({ index: 2, role: "user", timestamp: 101 });
 	});
 
+	it("never pages, plans jumps or edits from a preview", async () => {
+		await openSession("s1");
+		useStore.setState({ session: { ...useStore.getState().session!, preview: true } });
+		calls.length = 0;
+		await loadEarlier();
+		await deleteMessage(0);
+		await fetchPrompts("s1");
+		expect(await loadUntil(0)).toBe(false);
+		expect(calls).toEqual([]);
+	});
+
+	it("rejects pages from an older generation even at the same offset", async () => {
+		await openSession("s1");
+		const pending = loadEarlier();
+		useStore.setState({ session: { ...useStore.getState().session!, historyVersion: -1 } });
+		await pending;
+		expect(useStore.getState().session?.messageOffset).toBe(6);
+	});
+
 	it("does nothing when everything is already loaded", async () => {
 		useStore.setState({ session: { ...(snapshot([user(1)]) as object), messageOffset: 0, tools: {}, banner: null, stats: null, pending: null } as never });
 		await loadEarlier();

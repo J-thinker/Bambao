@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { type SessionEvent, THINKING_LEVELS } from "@bambao/protocol";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { OPEN_TURNS, PAGE_TURNS, BambaoHost, tailPage, turnStart } from "../src/host.ts";
+import { OPEN_TURNS, PAGE_TURNS, BambaoHost, historyDelta, tailPage, turnStart } from "../src/host.ts";
 
 // PI's getAgentDir() reads this; it decides where sessions, auth.json, models.json and settings.json live.
 const AGENT_DIR_ENV = "PI_CODING_AGENT_DIR";
@@ -445,6 +445,51 @@ describe("long conversations are sent in pieces", () => {
 		const all = [...rest.messages, ...capped.messages, ...earlier.messages, ...opened.messages];
 		expect(all).toHaveLength(60);
 		all.forEach((m, i) => expect(JSON.stringify(m)).toContain(i % 2 === 0 ? `"question ${i / 2}"` : `"answer ${(i - 1) / 2}"`));
+	});
+
+	it("omits unchanged wire bodies but always returns live snapshot state", async () => {
+		const { id: sessionId } = seedLong(30);
+		const first = await host.call("session.open", { sessionId, have: { count: 0, anchors: [] } });
+		expect(first.history?.digests).toHaveLength(first.messages.length);
+		const { count, anchors } = first.history!;
+		const next = await host.call("session.open", { sessionId, have: { count, anchors } });
+		expect(next.messages).toEqual([]);
+		expect(next.history).toMatchObject({ keep: 60, digests: [], start: 60 - 2 * OPEN_TURNS });
+		expect(next.capabilities).toEqual(first.capabilities);
+		const page = await host.call("session.messages", { sessionId, before: first.messageOffset!, verify: true });
+		expect(page.digests).toHaveLength(page.messages.length);
+		expect(page.digests?.every(Number.isSafeInteger)).toBe(true);
+		const stale = await host.call("session.open", { sessionId, have: { count, anchors: [] } });
+		expect(stale.history?.keep).toBe(0);
+		expect(stale.messages).toEqual(first.messages);
+	});
+
+	it("serializes only bounded samples on a warm open, even for a very long chat", () => {
+		let reads = 0;
+		const all = Array.from({ length: 100000 }, (_, i) => ({ role: "user" as const, get content() { reads++; return String(i); }, timestamp: 1 }));
+		const first = historyDelta(all, all.length - 12);
+		expect(first.anchors.length).toBeLessThanOrEqual(64);
+		expect(first.digests).toHaveLength(12);
+		reads = 0;
+		const warm = historyDelta(all, all.length - 12, first);
+		expect(warm.keep).toBe(all.length);
+		expect(reads).toBe(first.anchors.length);
+	});
+
+	it("samples backwards from the sealed end and rejects gaps and truncation", () => {
+		const all = Array.from({ length: 130 }, (_, i) => ({ role: "user" as const, content: String(i), timestamp: 1 }));
+		const stamp = historyDelta(all, 124);
+		const changed = all.map((m, i) => i === 33 ? { ...m, content: "edited" } : m);
+		expect(stamp.anchors.map(([i]) => i)).toEqual([0, 1, 65, 129]);
+		expect(historyDelta(changed, 124, stamp).keep).toBe(130); // Unsampled in-place edit.
+		changed[129] = { ...changed[129]!, content: "changed end" };
+		expect(historyDelta(changed, 124, stamp).keep).toBe(0);
+		expect(historyDelta(changed, 60, stamp).keep).toBe(66);
+		expect(historyDelta(all, 124, { count: 130, anchors: stamp.anchors.slice(-1) }).keep).toBe(0);
+		expect(historyDelta(all.slice(1), 123, stamp).keep).toBe(0);
+		expect(historyDelta(all.slice(0, 20), 14, stamp).keep).toBe(0);
+		expect(historyDelta(all.concat(all), 254, stamp).keep).toBe(0);
+		expect(historyDelta(all.concat(all.slice(0, 1)), 125, stamp).keep).toBe(130);
 	});
 
 	it("session.prompts lists every prompt of the conversation with its index, the unloaded ones included", async () => {

@@ -1,78 +1,46 @@
 import clsx from "clsx";
-import { type ChatMessage, type PromptMark, promptMarks } from "@bambao/protocol";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ChatMessage } from "@bambao/protocol";
+import { useLayoutEffect, useRef, useState } from "react";
 import { defineMessages, useT } from "../lib/i18n.ts";
-import { fetchPrompts } from "../lib/store.ts";
+import { type PromptRail, usePromptRail } from "../lib/promptRail.ts";
+import { useIsMobile } from "../lib/viewport.ts";
+import { MessageScrubber } from "./MessageScrubber.tsx";
 
 const M = defineMessages({
-	zh: { label: "消息导航", nth: "第 {n} 条", image: "[图片]", file: "[文件] {x}", empty: "（空消息）" },
-	en: { label: "Message navigation", nth: "Message {n}", image: "[Image]", file: "[File] {x}", empty: "(empty message)" },
+	zh: { label: "消息导航", nth: "第 {n} 条" },
+	en: { label: "Message navigation", nth: "Message {n}" },
 });
 
-interface Entry {
-	/** Absolute index of the user message in the whole conversation (matches `data-turn-at` in the list). */
-	at: number;
-	text: string;
+interface Props {
+	sessionId: string;
+	messages: ChatMessage[];
+	offset: number;
+	scroller: HTMLElement | null;
+	drawerOpen: boolean;
+	scrubbing: { current: boolean };
+	onJump: (at: number, mobile?: boolean) => Promise<void>;
+}
+
+export function MessageTimeline({ sessionId, messages, offset, scroller, drawerOpen, scrubbing, onJump }: Props) {
+	const rail = usePromptRail(sessionId, messages, offset, scroller);
+	return (
+		<>
+			<DesktopTimeline {...rail} onJump={onJump} />
+			{scroller && !drawerOpen && !rail.preview && rail.scrollable && rail.entries.length >= 6 && (
+				<MessageScrubber {...rail} scroller={scroller} scrubbing={scrubbing} onJump={onJump} />
+			)}
+		</>
+	);
 }
 
 /** Gemini/DeepSeek-style rail of ticks on the left of the chat, one per prompt: hover shows what was sent, click jumps there. */
-export function MessageTimeline({ sessionId, messages, offset, scroller, onJump }: { sessionId: string; messages: ChatMessage[]; offset: number; scroller: HTMLElement | null; onJump: (at: number) => void }) {
+function DesktopTimeline({ entries, active, onJump }: PromptRail & Pick<Props, "onJump">) {
 	const t = useT(M);
-	// Only the latest turns are loaded; the prompts before them come from the server in short, so the rail covers the whole chat.
-	const [earlier, setEarlier] = useState<PromptMark[]>([]);
-	const needEarlier = offset > 0;
-	useEffect(() => {
-		if (!needEarlier) return;
-		let alive = true;
-		void fetchPrompts(sessionId).then((all) => {
-			if (alive && all) setEarlier(all);
-		});
-		return () => {
-			alive = false;
-		};
-	}, [sessionId, needEarlier]);
-	const entries = useMemo<Entry[]>(() => {
-		const marks = [...earlier.filter((p) => p.at < offset), ...promptMarks(messages, offset)];
-		return marks.map((p) => {
-			const extra = [p.images ? t("image") : "", ...p.files.map((x) => t("file", { x }))].filter(Boolean).join(" ");
-			const body = [p.goal ? "/goal" : p.skill !== undefined ? `/skill:${p.skill}` : "", p.text, extra].filter(Boolean).join(" ");
-			return { at: p.at, text: body || t("empty") };
-		});
-	}, [earlier, messages, offset, t]);
-
-	const [active, setActive] = useState<number | null>(null);
+	// CSS controls visibility from first paint; avoid mounting hundreds of hidden buttons on phones.
+	const mobile = useIsMobile();
 	const [hover, setHover] = useState<{ at: number; top: number } | null>(null);
 	const box = useRef<HTMLDivElement>(null);
 	const list = useRef<HTMLDivElement>(null);
-
-	// Which prompt the reader is at: the last one whose top has passed a third of the view.
-	useEffect(() => {
-		if (!scroller) return;
-		let frame = 0;
-		const measure = () => {
-			frame = 0;
-			const turns = scroller.querySelectorAll<HTMLElement>("[data-turn-at]");
-			if (!turns.length) return setActive(null);
-			const line = scroller.getBoundingClientRect().top + scroller.clientHeight / 3;
-			let hit = Number(turns[0]?.dataset.turnAt);
-			for (const el of Array.from(turns)) {
-				if (el.getBoundingClientRect().top > line) break;
-				hit = Number(el.dataset.turnAt);
-			}
-			// At the very end the last prompt counts even when its answer is too short to push it past the line.
-			if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 4) hit = Number(turns[turns.length - 1]?.dataset.turnAt);
-			setActive(hit);
-		};
-		const schedule = () => {
-			frame ||= requestAnimationFrame(measure);
-		};
-		schedule();
-		scroller.addEventListener("scroll", schedule, { passive: true });
-		return () => {
-			cancelAnimationFrame(frame);
-			scroller.removeEventListener("scroll", schedule);
-		};
-	}, [scroller, entries.length]);
 
 	// Keep the current tick visible when there are more ticks than fit.
 	useLayoutEffect(() => {
@@ -81,9 +49,9 @@ export function MessageTimeline({ sessionId, messages, offset, scroller, onJump 
 		if (!el || !l || l.scrollHeight <= l.clientHeight) return;
 		const top = el.offsetTop - l.clientHeight / 2 + el.offsetHeight / 2;
 		l.scrollTo({ top, behavior: "smooth" });
-	}, [active]);
+	}, [active, mobile]);
 
-	if (entries.length < 2) return null;
+	if (mobile || entries.length < 2) return null;
 	const shown = hover ? entries.find((e) => e.at === hover.at) : undefined;
 	const nth = shown ? entries.indexOf(shown) + 1 : 0;
 

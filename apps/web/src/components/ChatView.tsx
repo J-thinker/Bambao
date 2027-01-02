@@ -73,17 +73,17 @@ function Widgets({ placement }: { placement: string }) {
 	);
 }
 
-export function ChatView() {
+export function ChatView({ drawerOpen = false }: { drawerOpen?: boolean }) {
 	const [box, setBox] = useState<HTMLDivElement | null>(null);
 	return (
 		<div ref={setBox} className="relative flex min-h-0 flex-1 flex-col">
-			<ChatBody />
+			<ChatBody drawerOpen={drawerOpen} />
 			<ChatWidthControls container={box} />
 		</div>
 	);
 }
 
-function ChatBody() {
+function ChatBody({ drawerOpen }: { drawerOpen: boolean }) {
 	const t = useT(M);
 	const session = useStore((s) => s.session);
 	const booted = useStore((s) => s.booted);
@@ -94,6 +94,7 @@ function ChatBody() {
 	const jumpRef = useRef<((at: number) => void) | null>(null);
 	// Set for a moment after a timeline jump: scroll events then come from the jump (and anchoring of turns it mounted), not the reader.
 	const jumpUntil = useRef(0);
+	const scrubbing = useRef(false);
 	const pinned = useRef(true);
 	const [away, setAway] = useState(false);
 	// The scroll container is unmounted whenever the view swaps to the placeholder / new-chat page (e.g. a messages reset)
@@ -135,6 +136,7 @@ function ChatBody() {
 
 	// Another conversation opens at its end, whatever was scrolled in the previous one, before it is painted.
 	useLayoutEffect(() => {
+		jumpUntil.current = 0;
 		beginSettle();
 		pinned.current = true;
 		const el = scroller.current;
@@ -178,7 +180,7 @@ function ChatBody() {
 					<span className="truncate">{session.banner.text}</span>
 				</div>
 			)}
-			<div className="relative flex min-h-0 flex-1 flex-col">
+			<div className="group/chat relative flex min-h-0 flex-1 flex-col">
 				<div
 					ref={attach}
 					onWheel={(e) => {
@@ -222,26 +224,42 @@ function ChatBody() {
 							</span>
 						</div>
 					)}
-					<div key={session.id} ref={content} className="animate-fade">
-						<MessageList key={session.id} messages={session.messages} offset={session.messageOffset} onLoadEarlier={loadEarlier} tools={session.tools} streaming={session.isStreaming} pending={session.pending} jumpRef={jumpRef} />
+					<div inert={!!session.preview} key={session.id} ref={content} className="animate-fade">
+						<MessageList
+							key={session.id}
+							messages={session.messages}
+							offset={session.messageOffset}
+							onLoadEarlier={loadEarlier}
+							tools={session.tools}
+							streaming={session.isStreaming}
+							pending={session.pending}
+							jumpRef={jumpRef}
+							jumpUntil={jumpUntil}
+							scrubbing={scrubbing}
+						/>
 					</div>
 				</div>
 				<MessageTimeline
-					key={session.id}
+					key={`${session.id}:${session.historyVersion}`}
 					sessionId={session.id}
 					messages={session.messages}
 					offset={session.messageOffset}
 					scroller={scrollEl}
-					onJump={async (at) => {
+					drawerOpen={drawerOpen}
+					scrubbing={scrubbing}
+					onJump={async (at, mobile) => {
+						if (session.preview) return;
 						// A jump is the user leaving the end: stop pinning and settling so growth does not snap the view back down.
 						touched.current = true;
 						pinned.current = false;
 						jumpUntil.current = Date.now() + 1000;
-						haptic("tap");
+						haptic(mobile ? "confirm" : "tap");
 						// A prompt before the loaded pages: fetch back to it first, then let the list render it before jumping.
 						if (at < (useStore.getState().session?.messageOffset ?? 0)) {
 							if (!(await loadUntil(at))) return;
 							await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+							const current = useStore.getState().session;
+							if (current?.id !== session.id || current.historyVersion !== session.historyVersion || current.preview) return;
 							jumpUntil.current = Date.now() + 1000;
 						}
 						jumpRef.current?.(at);
@@ -272,12 +290,16 @@ function ChatBody() {
 					<ArrowDown className="size-4" />
 				</button>
 			</div>
-			<QueuedPrompts />
-			<Widgets placement="aboveEditor" />
-			<TaskPanel />
-			<PermissionBar />
-			<Composer />
-			<Widgets placement="belowEditor" />
+			{!session.preview && (
+				<>
+					<QueuedPrompts />
+					<Widgets placement="aboveEditor" />
+					<TaskPanel />
+					<PermissionBar />
+					<Composer />
+					<Widgets placement="belowEditor" />
+				</>
+			)}
 		</>
 	);
 }

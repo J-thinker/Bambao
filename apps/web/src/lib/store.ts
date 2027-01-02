@@ -1,10 +1,11 @@
+import { type ChatTail, cachedRange, historyStamp, mergeHistory, prependPage, clearChats, forgetChat, pruneChats, readChat, saveChat, saveMarks } from "./chat-store.ts";
 import { setSplashStatus } from "./splash.ts";
 import { speedTracker } from "./speed.ts";
 import { initChatRemote, initRemotes } from "./remotes.ts";
 import { type Attachment, toWire } from "./attachments.ts";
 import { uuid } from "./uuid.ts";
 import { notifyTurnDone } from "./notify.ts";
-import { OPEN_FILE_TOOL, type FreehandReport, type PromptMark, mergeSubagents, type ReferencedChat } from "@bambao/protocol";
+import { promptMarks, OPEN_FILE_TOOL, type FreehandReport, type PromptMark, mergeSubagents, type ReferencedChat } from "@bambao/protocol";
 import { storeReport, withTidy } from "./freehand.ts";
 import type {
 	AssistantMessage,
@@ -138,6 +139,9 @@ export interface ActiveSession {
 	messageOffset: number;
 	/** A copy kept from an earlier visit, shown while the server sends the current one; not subscribed, so read-only. */
 	preview?: boolean;
+	marks?: PromptMark[];
+	historyVersion?: number;
+	history?: ChatTail["history"];
 	tools: Record<string, ToolRun>;
 	model: ModelRef | null;
 	thinkingLevel: ThinkingLevel;
@@ -513,7 +517,7 @@ export function reduce(session: ActiveSession, e: SessionEvent): ActiveSession {
 			return { ...session, banner: null };
 		case "messages_reset":
 			// A reset carries the latest turns; earlier ones load on scroll like after opening.
-			return { ...session, messages: e.messages, messageOffset: e.offset ?? 0 };
+			return { ...session, messages: e.messages, messageOffset: e.offset ?? 0, marks: undefined, history: e.history, historyVersion: ++historyVersion };
 		case "session_info_changed":
 			return { ...session, name: e.name };
 		case "thinking_level_changed":
@@ -559,7 +563,15 @@ function flush(): void {
 	if (!session || !events.length) return;
 	let next = session;
 	for (const e of events) next = reduce(next, e);
+	const reset = events.some((e) => e.type === "messages_reset");
+	if (reset) {
+		promptCache = null;
+		// A reset may edit an unsampled position, even if count and anchors match.
+		invalidateChat(next.id);
+	}
 	set({ session: next });
+	if (events.some((e) => e.type === "agent_settled")) void refreshCachedTail(next);
+	else if (reset) persistHistory(next);
 	for (const e of events) if (e.type === "tool_execution_start") noteWorkbenchTool(e.toolName, e.args, session.cwd);
 	if (events.some((e) => e.type === "agent_settled" || e.type === "message_end" || e.type === "compaction_end")) void refreshStats();
 }
@@ -604,7 +616,8 @@ export function handleFrame(frame: ServerFrame): void {
 			// Rewind, undo rewind and message delete all land as a reset of the messages: the tidies may have changed with them.
 			if (frame.event.type === "messages_reset" && get().freehand[frame.sessionId]) void refreshFreehand(frame.sessionId);
 			if (frame.event.type === "context_mode_changed" && frame.event.mode === "freehand") void refreshFreehand(frame.sessionId);
-			if (frame.sessionId === active?.id) enqueue(frame.event);
+			if (frame.sessionId === active?.id && !active.preview) enqueue(frame.event);
+			else if (t === "messages_reset" || t === "agent_settled") invalidateChat(frame.sessionId);
 			return;
 		}
 		case "ui.request":
@@ -724,7 +737,15 @@ function leave(previous: ActiveSession | null, nextId: string): void {
 	if (previous.messages.length === 0 && !previous.isStreaming) void client?.rpc("session.close", { sessionId: previous.id }).catch(() => undefined);
 }
 
-function activate(snapshot: SessionSnapshot): void {
+function activate(snapshot: SessionSnapshot, marks?: PromptMark[], cache = true): void {
+	openSeq++;
+	promptCache = null;
+	const active = { ...fromSnapshot(snapshot), historyVersion: ++historyVersion, history: snapshot.history, marks };
+	if (marks) promptCache = { sessionId: active.id, ats: marks.map((p) => p.at) };
+	if (cache) {
+		if (!active.history && get().hostInfo?.chatCacheId && active.messages.length && !active.isStreaming) void refreshCachedTail(active);
+		else persistHistory(active);
+	}
 	if (prepared) dropPrepared();
 	const client = get().client;
 	const previous = get().session;
@@ -737,7 +758,7 @@ function activate(snapshot: SessionSnapshot): void {
 		subagentUi: { ...s.subagentUi, open: s.subagentUi.open && runs.length > 0, listOpen: true, detailOpen: false, selected: null },
 	}));
 	set({
-		session: fromSnapshot(snapshot),
+		session: active,
 		view: "chat",
 		draftModel: null,
 		draftWorkspace: null,
@@ -973,8 +994,9 @@ export async function refreshHostSettings(): Promise<void> {
 }
 
 export async function refreshHostInfo(): Promise<void> {
+	const client = get().client;
 	const hostInfo = await call((c) => c.rpc("host.info", {}));
-	if (hostInfo) set({ hostInfo });
+	if (hostInfo && client === get().client) set({ hostInfo });
 }
 
 export async function updateHostSettings(patch: Partial<Omit<HostSettings, "defaultModels">> & { defaultModels?: Partial<Record<DefaultModelSurface, ModelRef | null>> }): Promise<void> {
@@ -1076,7 +1098,7 @@ function customAgent(info: Pick<RuntimeInfo, "id" | "kind">): string | undefined
 /** Continue the open conversation with another agent: the conversation moves to another runtime in the same folder and the old session is deleted. The current model is kept when the new agent can use it. */
 export async function switchRuntime(info: RuntimeInfo): Promise<void> {
 	const session = get().session;
-	if (!session || session.isStreaming) return;
+	if (!session || session.preview || session.isStreaming) return;
 	const models = info.kind === "pi" ? [] : ((await call((c) => c.rpc("runtime.models", { runtime: info.kind, agent: info.id }))) ?? []);
 	const cur = session.model;
 	const keep = cur && models.find((m) => m.provider === cur.provider && m.id === cur.id);
@@ -1086,6 +1108,7 @@ export async function switchRuntime(info: RuntimeInfo): Promise<void> {
 	if (!snap) return;
 	get().client?.unsubscribe(session.id);
 	activate(snap);
+	invalidateChat(session.id);
 }
 
 /**
@@ -1163,6 +1186,7 @@ function draftContextModeFor(s: State): ContextMode | undefined {
  */
 export async function setContextMode(mode: ContextMode): Promise<void> {
 	const session = get().session;
+	if (session?.preview) return;
 	if (!session || session.messages.length === 0) {
 		draftContextTouched = true;
 		set({ draftContextMode: mode });
@@ -1312,13 +1336,159 @@ const recent = new Map<string, ActiveSession>();
 const RECENT_MAX = 12;
 
 function remember(s: ActiveSession): void {
-	if (s.messages.length === 0) return;
+	if (s.preview || s.messages.length === 0 || s.isStreaming) return;
 	recent.delete(s.id);
-	recent.set(s.id, { ...s, preview: undefined, pending: null, banner: null });
+	const { id, name, workspaceId, cwd, runtime, messages, messageOffset, marks } = s;
+	recent.set(id, previewOf({ id, name, workspaceId, cwd, runtime, messages, messageOffset, marks, syncedAt: Date.now() }));
 	while (recent.size > RECENT_MAX) recent.delete(recent.keys().next().value as string);
 }
 
 let openSeq = 0;
+let historyVersion = 0;
+let savedAt = 0;
+
+let cacheEpoch = 0;
+let fillJob = 0;
+
+export function chatCacheEnabled() {
+	return localStorage.getItem("bambao.chatCache") !== "off";
+}
+
+export function setChatCacheEnabled(enabled: boolean) {
+	localStorage.setItem("bambao.chatCache", enabled ? "on" : "off");
+	if (!enabled) void clearChatCache();
+	else void navigator.storage?.persist?.().catch(() => false);
+}
+
+export async function resyncChat() {
+	const id = get().session?.id;
+	if (!id || !cacheHost(id)) return;
+	invalidateChat(id);
+	await openSession(id);
+}
+
+function cacheHost(id: string) {
+	const { client, hostInfo } = get();
+	if (!client?.target || !hostInfo || hostInfo.chatCacheId === null || isSharedChat(id) || !chatCacheEnabled()) return;
+	return hostInfo.chatCacheId ?? JSON.stringify([client.target.httpBase, hostInfo.cwd]);
+}
+
+function invalidateChat(id: string) {
+	recent.delete(id);
+	const host = cacheHost(id);
+	if (host) void forgetChat(host, id);
+}
+
+export function clearChatCache() {
+	cacheEpoch++;
+	recent.clear();
+	savedAt = 0;
+	return clearChats();
+}
+
+function idle() {
+	return new Promise<void>((resolve) => {
+		if (typeof requestIdleCallback === "function") requestIdleCallback(() => resolve());
+		else setTimeout(resolve, 100);
+	});
+}
+
+// Yield between pages, and recheck both the owner and generation after every RPC. No polling.
+async function fillHistory(client: BambaoClient, host: string, tail: ChatTail, valid: () => boolean) {
+	const { id, history } = tail;
+	let first = await saveChat(host, tail);
+	if (!history || first === undefined) return false;
+	while (first > 0) {
+		await idle();
+		if (!valid()) return false;
+		const page = await client.rpc("session.messages", { sessionId: id, before: first, verify: true });
+		if (!valid() || page.offset + page.messages.length !== first) return false;
+		first = await prependPage(host, id, history, page.offset, page.messages, page.digests);
+		if (first === undefined) return false;
+	}
+	return true;
+}
+
+function canFill() {
+	return document.visibilityState === "visible" && !get().session?.isStreaming &&
+		!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
+}
+
+function persistHistory(s: ActiveSession) {
+	const host = cacheHost(s.id);
+	const client = get().client;
+	if (!client || !host || s.preview || s.isStreaming) return;
+	const { id, name, workspaceId, cwd, runtime, messages, messageOffset, marks, history } = s;
+	savedAt = Math.max(Date.now(), savedAt + 1);
+	const tail = { id, name, workspaceId, cwd, runtime, messages, messageOffset, marks, history, syncedAt: savedAt };
+	const epoch = cacheEpoch;
+	const job = ++fillJob;
+	const valid = () => job === fillJob && epoch === cacheEpoch && get().client === client && get().conn === "open" &&
+		get().session?.historyVersion === s.historyVersion && !get().session?.preview && cacheHost(id) === host && canFill();
+	void fillHistory(client, host, tail, valid).catch(() => undefined);
+}
+
+// Stream events can contain unslimmed results. Re-read a bounded wire tail after settling,
+// never persist the mutable renderer list or an expanded tool card.
+async function refreshCachedTail(s: ActiveSession) {
+	const client = get().client;
+	const host = cacheHost(s.id);
+	if (!client || !host || s.preview || s.isStreaming) return;
+	const epoch = cacheEpoch;
+	const version = s.historyVersion;
+	const job = ++fillJob;
+	const old = await readChat(host, s.id);
+	if (job !== fillJob || epoch !== cacheEpoch || client !== get().client) return;
+	const page = await client.rpc("session.messages", { sessionId: s.id, before: Number.MAX_SAFE_INTEGER, turns: 6, history: true, have: historyStamp(old) }).catch(() => undefined);
+	const now = get().session;
+	if (!page || client !== get().client || epoch !== cacheEpoch || job !== fillJob || !now || now.id !== s.id ||
+		now.preview || now.historyVersion !== version || now.isStreaming) return;
+	const merged = page.history ? mergeHistory(old, page.history, page.offset, page.messages) : { messages: page.messages, messageOffset: page.offset, history: undefined };
+	if (merged) persistHistory({ ...now, ...merged, marks: page.marks ?? now.marks });
+}
+
+/** Explicit, one-shot opt-in for chats never visited here. session.open would also subscribe. */
+export async function prefetchChats() {
+	const client = get().client;
+	const epoch = cacheEpoch;
+	if (!client || !get().hostInfo?.chatCacheId) return;
+	void navigator.storage?.persist?.().catch(() => false);
+	const list = await client.rpc("session.list", {}).catch(() => undefined);
+	if (!list) return;
+	let done = 0;
+	const valid = () => epoch === cacheEpoch && client === get().client && get().conn === "open" && canFill();
+	for (const item of list) {
+		if (!valid()) break;
+		const { id, name, workspaceId, cwd, runtime = "pi" } = item;
+		const host = cacheHost(id);
+		if (!host || item.running || isHiddenPath(item.worktree?.root ?? cwd)) continue;
+		await idle();
+		if (!valid()) break;
+		const syncedAt = Date.now();
+		try {
+			const old = await readChat(host, id);
+			if (!valid()) break;
+			const page = await client.rpc("session.messages", { sessionId: id, before: Number.MAX_SAFE_INTEGER, turns: 6, history: true, have: historyStamp(old) });
+			if (!valid() || !page.history || cacheHost(id) !== host) continue;
+			const merged = mergeHistory(old, page.history, page.offset, page.messages);
+			if (!merged) continue;
+			const tail = { id, name, workspaceId, cwd, runtime, ...merged, marks: page.marks, syncedAt };
+			if (await fillHistory(client, host, tail, valid)) done++;
+		} catch { /* A single unavailable runtime must not stop the other chats. */ }
+	}
+	return { done, total: list.length };
+}
+
+function previewOf(tail: ChatTail): ActiveSession {
+	return {
+		...tail, preview: true, tools: {}, model: null, thinkingLevel: "off", availableThinkingLevels: [], permissionMode: "default",
+		isStreaming: false, queue: { steering: [], followUp: [] }, statuses: {}, widgets: {}, subagents: [], goal: null,
+		contextMode: "auto", banner: null, stats: null, pending: null,
+		capabilities: { steering: false, followUpQueue: false, compaction: "none", fork: false, treeNavigation: false,
+			rewind: false, deleteMessage: false, thinkingLevels: [], images: false, liveToolListChange: false,
+			systemPromptReplace: "none", contextBreakdown: false, permissionModes: [], nativeTools: [] },
+	};
+}
 
 /**
  * A finished run counts as seen once its chat is on screen: drop the mark at once and tell the host, which keeps it
@@ -1327,7 +1497,7 @@ let openSeq = 0;
 function markSeen(): void {
 	const { session, view, sessions, client } = get();
 	const id = session?.id;
-	if (!id || !client || view !== "chat" || document.visibilityState !== "visible" || isSharedChat(id)) return;
+	if (!id || session?.preview || !client || view !== "chat" || document.visibilityState !== "visible" || isSharedChat(id)) return;
 	if (!sessions.some((x) => x.id === id && x.unread)) return;
 	set({ sessions: sessions.map((x) => (x.id === id ? { ...x, unread: undefined } : x)) });
 	// An older host has no such method and sends no marks either.
@@ -1342,25 +1512,53 @@ function markSeen(): void {
 export async function openSession(sessionId: string): Promise<void> {
 	cancelWorkspaceWait();
 	const seq = ++openSeq;
+	const client = get().client;
+	const epoch = cacheEpoch;
+	if (buffer.length) flush();
 	const current = get().session;
 	const summary = get().sessions.find((s) => s.id === sessionId);
+	const host = cacheHost(sessionId);
 	const cached = current?.id === sessionId ? undefined : recent.get(sessionId);
-	if (cached) {
-		leave(current, sessionId);
-		set({ session: { ...cached, preview: true }, opening: null, view: "chat" });
-	} else if (current?.id !== sessionId || current.preview) {
+	const paint = (copy: ActiveSession) => {
+		leave(get().session, sessionId);
+		buffer = [];
+		promptCache = null;
+		set({ session: { ...copy, preview: true }, opening: null, view: "chat", booted: true });
+	};
+	if (cached) paint(cached);
+	else if (current?.id !== sessionId || current.preview) {
 		set({ opening: { id: sessionId, title: summary?.name || summary?.firstMessage }, view: "chat" });
 	}
-	// The server decides how much of the conversation comes now; the rest loads as the user scrolls up.
-	const snap = await call((c) => c.rpc("session.open", { sessionId, patches: true }));
+	const incremental = host && get().hostInfo?.chatCacheId;
+	const disk = host && (incremental || !cached) ? readChat(host, sessionId) : undefined;
+	void disk?.then((tail) => {
+		if (epoch === cacheEpoch && !cached && tail && seq === openSeq && get().opening?.id === sessionId) paint(previewOf(tail));
+	});
+	// Never let a blocked database stall the network. Older hosts do not wait at all.
+	const old = incremental && disk ? await Promise.race([disk, new Promise<undefined>((r) => setTimeout(r, 60))]) : undefined;
 	if (seq !== openSeq) return;
+	const have = historyStamp(old);
+	let snap = await call((c) => c.rpc("session.open", { sessionId, patches: true, ...(incremental ? { have } : {}) }));
+	if (seq !== openSeq) { client?.releaseUnused?.(sessionId); return; }
+	let marks: PromptMark[] | undefined;
+	if (snap?.history) {
+		const merged = mergeHistory(old, snap.history, snap.messageOffset ?? 0, snap.messages);
+		if (merged) {
+			snap = { ...snap, messages: merged.messages, messageOffset: merged.messageOffset, history: merged.history };
+			if (merged.marks) marks = [...merged.marks.filter((p) => p.at < merged.messageOffset), ...promptMarks(merged.messages, merged.messageOffset)];
+		} else {
+			// A gap, a corrupt entry or an incompatible delta: never activate a partial response.
+			snap = await call((c) => c.rpc("session.open", { sessionId, patches: true }));
+			if (seq !== openSeq) { client?.releaseUnused?.(sessionId); return; }
+		}
+	}
 	if (snap) {
-		activate(snap);
+		activate(snap, marks, epoch === cacheEpoch);
 		set({ opening: null });
 		return;
 	}
 	// Could not open it (gone, or the connection dropped): do not leave a copy on screen that nothing keeps up to date.
-	recent.delete(sessionId);
+	invalidateChat(sessionId);
 	set({ opening: null });
 	if (get().session?.preview) set({ session: null });
 }
@@ -1390,6 +1588,7 @@ export function prefetchSession(sessionId: string): void {
 /** The whole text of a tool result that the conversation carried only the start of. */
 export async function fetchToolResult(toolCallId: string): Promise<ToolResultMessage["content"] | undefined> {
 	const session = get().session;
+	if (session?.preview) return;
 	if (!session) return undefined;
 	return (await call((c) => c.rpc("session.toolResult", { sessionId: session.id, toolCallId })))?.content;
 }
@@ -1399,13 +1598,18 @@ let loadingEarlier = false;
 /** Fetch the turns before the first loaded message and put them in front. */
 export async function loadEarlier(): Promise<void> {
 	const session = get().session;
-	if (!session || session.messageOffset <= 0 || loadingEarlier) return;
+	if (!session || session.preview || session.messageOffset <= 0 || loadingEarlier) return;
 	loadingEarlier = true;
 	try {
-		const chunk = await call((c) => c.rpc("session.messages", { sessionId: session.id, before: session.messageOffset }));
+		const end = session.messageOffset;
+		const host = cacheHost(session.id);
+		const earlier = session.marks?.filter((mark) => mark.at < end);
+		const start = earlier?.[Math.max(0, earlier.length - JUMP_PAGE_TURNS)]?.at ?? Math.max(0, end - 40);
+		const local = host && session.history ? await cachedRange(host, session.id, session.history, start, end) : undefined;
+		const chunk = local ? { messages: local, offset: start } : await call((c) => c.rpc("session.messages", { sessionId: session.id, before: end }));
 		const now = get().session;
 		// The conversation changed underneath (another one opened, or it was reset): the chunk no longer fits.
-		if (!chunk || !now || now.id !== session.id || now.messageOffset !== session.messageOffset) return;
+		if (!chunk || chunk.offset < 0 || chunk.offset + chunk.messages.length !== end || !now || now.id !== session.id || now.historyVersion !== session.historyVersion || now.preview || now.messageOffset !== session.messageOffset) return;
 		set({ session: { ...now, messages: [...chunk.messages, ...now.messages], messageOffset: chunk.offset } });
 	} finally {
 		loadingEarlier = false;
@@ -1417,8 +1621,19 @@ let promptCache: { sessionId: string; ats: number[] } | null = null;
 
 /** Every prompt of a conversation in short, the ones not loaded yet included; undefined when the server predates it. */
 export async function fetchPrompts(sessionId: string): Promise<PromptMark[] | undefined> {
-	const prompts = (await callNewer("session.prompts", (c) => c.rpc("session.prompts", { sessionId })))?.prompts;
-	if (prompts) promptCache = { sessionId, ats: prompts.map((p) => p.at) };
+	const active = get().session;
+	if (active?.preview) return;
+	if (active?.id === sessionId && active.marks) return active.marks;
+	const prompts = (await coalesce(`prompts:${sessionId}:${active?.historyVersion}`, () =>
+		callNewer("session.prompts", (c) => c.rpc("session.prompts", { sessionId }))))?.prompts;
+	const now = get().session;
+	if (!now || now.preview || now.id !== sessionId || now.historyVersion !== active?.historyVersion) return;
+	if (prompts) {
+		promptCache = { sessionId, ats: prompts.map((p) => p.at) };
+		set({ session: { ...now, marks: prompts } });
+		const host = cacheHost(sessionId);
+		if (host && savedAt) void saveMarks(host, sessionId, savedAt, prompts);
+	}
 	return prompts;
 }
 
@@ -1434,6 +1649,18 @@ const JUMP_PARALLEL = 6;
 async function loadRange(sessionId: string, at: number, end: number, marks: readonly number[]): Promise<boolean | undefined> {
 	const client = get().client;
 	if (!client) return false;
+	const active = get().session;
+	const version = active?.historyVersion;
+	const host = cacheHost(sessionId);
+	if (host && active?.history) {
+		const local = await cachedRange(host, sessionId, active.history, at, end);
+		const now = get().session;
+		if (!now || now.preview || now.historyVersion !== version || now.messageOffset !== end) return false;
+		if (local) {
+			set({ session: { ...now, messages: [...local, ...now.messages], messageOffset: at } });
+			return true;
+		}
+	}
 	const starts = [at, ...marks.filter((x) => x > at && x < end).sort((a, b) => a - b)];
 	// Oldest first; each range ends where the next one starts.
 	const ranges: { low: number; high: number; turns: number }[] = [];
@@ -1454,7 +1681,7 @@ async function loadRange(sessionId: string, at: number, end: number, marks: read
 				messages = messages.slice(low - offset);
 				offset = low;
 			}
-			if (offset >= before) return null;
+			if (offset >= before || offset + messages.length !== before) return null;
 			pages.unshift(messages);
 			before = offset;
 			ask = undefined;
@@ -1485,31 +1712,31 @@ async function loadRange(sessionId: string, at: number, end: number, marks: read
 	if (loaded.length !== end - at) return undefined;
 	const now = get().session;
 	// The conversation changed underneath (another one opened, or it was reset): the pages no longer fit.
-	if (!now || now.id !== sessionId || now.messageOffset !== end) return false;
+	if (!now || now.id !== sessionId || now.preview || now.historyVersion !== version || now.messageOffset !== end) return false;
 	set({ session: { ...now, messages: [...loaded, ...now.messages], messageOffset: at } });
 	return true;
 }
 
 /** Loads earlier messages until message `at` of the open conversation is in memory. False when that did not happen. */
 export async function loadUntil(at: number): Promise<boolean> {
-	const id = get().session?.id;
+	const { id, historyVersion: version } = get().session ?? {};
 	// A page the list is already fetching (the user scrolled up): let it land first.
 	for (let tries = 0; loadingEarlier && tries < 200; tries++) await new Promise((r) => setTimeout(r, 50));
 	const s = get().session;
-	if (!s || s.id !== id) return false;
+	if (!s || s.preview || s.id !== id || s.historyVersion !== version) return false;
 	if (s.messageOffset <= at) return true;
 	if (!loadingEarlier && promptCache?.sessionId === s.id) {
 		const done = await loadRange(s.id, at, s.messageOffset, promptCache.ats);
 		if (done !== undefined) return done;
 	}
-	return loadPageByPage(at, id);
+	return loadPageByPage(at, id, version);
 }
 
 /** One page at a time, each from where the last one stopped: for servers without prompt positions, or pages that did not fit. */
-async function loadPageByPage(at: number, id: string | undefined): Promise<boolean> {
+async function loadPageByPage(at: number, id: string | undefined, version: number | undefined): Promise<boolean> {
 	for (let tries = 0; tries < 500; tries++) {
 		const s = get().session;
-		if (!s || s.id !== id) return false;
+		if (!s || s.preview || s.id !== id || s.historyVersion !== version) return false;
 		if (s.messageOffset <= at) return true;
 		// A page the list is already fetching (the user scrolled up): wait for it instead of giving up.
 		if (loadingEarlier) {
@@ -1715,9 +1942,12 @@ export async function newChatIn(workspace: WorkspaceInfo): Promise<void> {
 
 /** After the active session disappears, fall back to the newest one in the same workspace, else the new-chat page. */
 async function leaveSession(sessionId: string): Promise<void> {
-	recent.delete(sessionId);
+	invalidateChat(sessionId);
 	const current = get().session;
 	if (current?.id !== sessionId) return;
+	openSeq++;
+	buffer = [];
+	set({ opening: null });
 	get().client?.unsubscribe(sessionId);
 	set({ session: null });
 	await refreshSessions();
@@ -1745,7 +1975,7 @@ export async function transferSession(sessionId: string, workspace: { path: stri
 	const result = await call((c) => c.rpc("session.transfer", { sessionId, cwd: workspace.path, mode }));
 	if (!result) return;
 	// The copy kept from the last visit still says the old folder.
-	recent.delete(sessionId);
+	invalidateChat(sessionId);
 	toast(tr(M, mode === "move" ? "sessionMoved" : "sessionCopied", { name: workspace.name }));
 	await refreshSessions();
 	if (!follow) return;
@@ -1762,7 +1992,7 @@ function refOf(index: number): MessageRef | null {
 	const session = get().session;
 	const m = session?.messages[index];
 	// The list shows a window of the conversation; the server counts from its start.
-	return m && session ? { index: index + session.messageOffset, role: m.role, timestamp: m.timestamp } : null;
+	return m && session && !session.preview ? { index: index + session.messageOffset, role: m.role, timestamp: m.timestamp } : null;
 }
 
 export async function deleteMessage(index: number): Promise<void> {
@@ -1788,6 +2018,7 @@ export async function editMessage(index: number, text: string): Promise<boolean>
 /** Pull a waiting message out of the queue; with `edit` it goes back to the composer, otherwise it is dropped. */
 export async function unqueue(kind: "steer" | "followUp", index: number, text: string, edit: boolean): Promise<void> {
 	const session = get().session;
+	if (session?.preview) return;
 	if (!session) return;
 	const taken = await call((c) => c.rpc("chat.unqueue", { sessionId: session.id, kind, index, text }));
 	if (taken && edit) set({ editorText: { text: taken.text, nonce: Date.now(), images: taken.images, append: true } });
@@ -1819,7 +2050,7 @@ export async function setWorkspaceFolders(id: string, extraPaths: string[]): Pro
 
 export async function sendPrompt(text: string, delivery?: "steer" | "followUp", images?: ImageContent[], files?: Attachment[]): Promise<boolean> {
 	const session = get().session;
-	if (!session || session.pending) return false;
+	if (!session || session.preview || session.pending) return false;
 
 	// The agent waits on a choice panel: what the user writes in the box is the answer (see packages/protocol/src/choice.ts).
 	// Attachments cannot ride on a tool result, so they follow as the next message.
@@ -1864,7 +2095,7 @@ export async function sendPrompt(text: string, delivery?: "steer" | "followUp", 
 /** Pause, resume or drop the open conversation's goal. */
 export async function controlGoal(action: "pause" | "resume" | "clear"): Promise<void> {
 	const session = get().session;
-	if (!session) return;
+	if (!session || session.preview) return;
 	const goal = await callNewer("goal.control", (c) => c.rpc("goal.control", { sessionId: session.id, action }));
 	const current = get().session;
 	if (goal !== undefined && current?.id === session.id) set({ session: { ...current, goal } });
@@ -1895,7 +2126,7 @@ export function setGoalCompose(mode: GoalCompose["mode"] | null): void {
 /** Rewrite the open conversation's goal objective; false when it did not go through. */
 export async function setGoalObjective(objective: string): Promise<boolean> {
 	const session = get().session;
-	if (!session) return false;
+	if (!session || session.preview) return false;
 	const goal = await call((c) => c.rpc("goal.setObjective", { sessionId: session.id, objective }));
 	const current = get().session;
 	if (goal !== undefined && current?.id === session.id) set({ session: { ...current, goal } });
@@ -1905,7 +2136,7 @@ export async function setGoalObjective(objective: string): Promise<boolean> {
 /** Change the open conversation's goal turn budget. */
 export async function setGoalTurns(maxTurns: number): Promise<void> {
 	const session = get().session;
-	if (!session) return;
+	if (!session || session.preview) return;
 	const goal = await callNewer("goal.setTurns", (c) => c.rpc("goal.setTurns", { sessionId: session.id, maxTurns }));
 	const current = get().session;
 	if (goal !== undefined && current?.id === session.id) set({ session: { ...current, goal } });
@@ -1913,7 +2144,7 @@ export async function setGoalTurns(maxTurns: number): Promise<void> {
 
 export async function abortRun(): Promise<void> {
 	const session = get().session;
-	if (session) await call((c) => c.rpc("chat.abort", { sessionId: session.id }));
+	if (session && !session.preview) await call((c) => c.rpc("chat.abort", { sessionId: session.id }));
 }
 
 // ---------- workbench (file viewer) ----------
@@ -2146,6 +2377,7 @@ export async function stopSubagent(id: string): Promise<void> {
 
 export async function setModel(model: ModelRef): Promise<void> {
 	const session = get().session;
+	if (session?.preview) return;
 	void import("./center.ts").then((m) => m.promptLoginForModel(model.provider));
 	if (!session) {
 		set({ draftModel: model });
@@ -2160,6 +2392,7 @@ export async function setModel(model: ModelRef): Promise<void> {
 
 export async function setThinking(level: ThinkingLevel): Promise<void> {
 	const session = get().session;
+	if (session?.preview) return;
 	// A new chat that has no session yet keeps the choice and applies it when the chat is made.
 	if (!session) {
 		set({ draftThinking: level });
@@ -2170,6 +2403,7 @@ export async function setThinking(level: ThinkingLevel): Promise<void> {
 
 export async function setPermissionMode(mode: PermissionMode): Promise<void> {
 	const session = get().session;
+	if (session?.preview) return;
 	if (!session) {
 		set({ draftPermission: mode });
 		return;
@@ -2181,6 +2415,7 @@ export async function setPermissionMode(mode: PermissionMode): Promise<void> {
 }
 
 export async function respondUI(sessionId: string, requestId: string, response: { value: string } | { confirmed: boolean } | { cancelled: true }): Promise<void> {
+	if (get().session?.preview) return;
 	set((s) => ({ uiQueue: s.uiQueue.filter((q) => q.request.id !== requestId) }));
 	await call((c) => c.rpc("ui.respond", { sessionId, requestId, response }));
 }
@@ -2270,7 +2505,7 @@ export function bindFocusChat(host: NonNullable<typeof focusHost>, id: string): 
 			if (frame.event.type === "ask_update" || frame.event.type === "ask_delta") return handleAskEvent(id, frame.event);
 			speedTracker.feed(id, frame.event, Date.now());
 			if (frame.event.type === "freehand_tidied" || frame.event.type === "messages_reset") void refreshFreehand(id);
-			if (get().session?.id === id) enqueue(frame.event);
+			if (get().session?.id === id && !get().session?.preview) enqueue(frame.event);
 		} else if ((frame.type === "ui.request" || frame.type === "ui.resolved") && frame.sessionId === id) handleFrame(frame);
 	});
 	const load = async () => {
@@ -2297,7 +2532,8 @@ export function bindFocusChat(host: NonNullable<typeof focusHost>, id: string): 
 }
 
 export function bindClient(client: BambaoClient): () => void {
-	set({ client, conn: client.state });
+	void pruneChats();
+	set({ client, conn: client.state, hostInfo: null });
 	// Workspaces shared with us by other machines: their chats are routed through this client.
 	if (detachedChat) initChatRemote(client, detachedChat);
 	else initRemotes(client);
@@ -2309,10 +2545,25 @@ export function bindClient(client: BambaoClient): () => void {
 	const offState = client.onState((conn) => {
 		set({ conn });
 		if (conn === "open") void onConnected();
+		else {
+			openSeq++;
+			cacheEpoch++;
+			promptCache = null;
+			const active = get().session;
+			buffer = [];
+			if (active) set({ session: { ...active, historyVersion: ++historyVersion, preview: true } });
+			if (conn === "unauthorized") {
+				set({ session: null, opening: null, hostInfo: null });
+				void clearChatCache();
+			}
+		}
 	});
 	return () => {
 		cancelWorkspaceWait();
 		dropPrepared();
+		openSeq++;
+		cacheEpoch++;
+		recent.clear();
 		offFrame();
 		offState();
 		offSpace();
@@ -2323,9 +2574,12 @@ export function bindClient(client: BambaoClient): () => void {
 }
 
 async function onConnected(): Promise<void> {
+	const started = get().client;
 	if (detachedChat) {
 		// One chat, no sidebar or global discovery. Restore the session before fetching optional controls.
 		const client = get().client;
+		await refreshHostInfo();
+		if (client !== get().client || get().conn !== "open") return;
 		await openSession(detachedChat);
 		if (client !== get().client || get().conn !== "open") return;
 		set({ booted: true });
@@ -2333,7 +2587,6 @@ async function onConnected(): Promise<void> {
 		if (!session) return;
 		if ((session.runtime ?? "pi") === "pi" && !isSharedChat(session.id)) void refreshModels();
 		void refreshHostSettings();
-		void refreshHostInfo();
 		void refreshGateways();
 		void refreshPlugins().then(refreshAssistant).then(() => {
 			const s = get();
@@ -2353,6 +2606,7 @@ async function onConnected(): Promise<void> {
 	setSplashStatus("正在读取项目、模型和插件…", "Loading projects, models and plugins…");
 	await Promise.all([refreshSessions(), refreshModels(), refreshWorkspaces(), refreshPlugins(), refreshHostSettings(), refreshHostInfo(), refreshPackageJobs(), refreshGateways()]);
 	await Promise.all([refreshAssistant(), refreshGroupsInfo()]);
+	if (started !== get().client || get().conn !== "open") return;
 	const current = get().session;
 	const target = current?.id ?? (get().booted ? null : localStorage.getItem("bambao.lastSession"));
 	let exists = target && get().sessions.some((s) => s.id === target && !s.archived);
@@ -2365,7 +2619,9 @@ async function onConnected(): Promise<void> {
 			await loadWorkspaceSessions(found.workspaceId);
 		}
 	}
-	if (exists && target) {
+	// A disconnected chat may not be in the partial workspace listing (including a shared one).
+	// Revalidate it explicitly; a refused open must take the stale preview off screen.
+	if (target && (exists || current?.preview)) {
 		setSplashStatus("正在打开上次的会话…", "Opening your last chat…");
 		const inPanel = get().view === "focus";
 		await openSession(target);

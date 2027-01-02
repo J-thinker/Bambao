@@ -10,7 +10,7 @@ import { switchLook } from "../lib/look.ts";
 import { spaceOf } from "../lib/spaces.ts";
 import { initRuntimes } from "../lib/runtimes.ts";
 import { type Contrast, type Lang, SKINS, type SendMode, type Skin, setPrefs, type ThemeMode, usePrefs } from "../lib/prefs.ts";
-import { openSettings, pluginActive, type SettingsTab, setView, setWorkspaceWorktree, toast, updateHostSettings, useStore } from "../lib/store.ts";
+import { chatCacheEnabled, clearChatCache, prefetchChats, resyncChat, setChatCacheEnabled, openSettings, pluginActive, type SettingsTab, setView, setWorkspaceWorktree, toast, updateHostSettings, useStore } from "../lib/store.ts";
 import { resetHints } from "../lib/hints.ts";
 import { Coachmark } from "./Coachmark.tsx";
 import { ServerUpdateSection } from "./ServerUpdate.tsx";
@@ -166,6 +166,15 @@ const M = defineMessages({
 		reset: "恢复默认",
 		compactPercentHint: "上下文填到这个比例时开始压缩。越低越早压缩、越省上下文，但也更早丢掉细节。",
 		compactPercentOff: "自动压缩已关闭，此处不生效；重新开启后按此比例压缩。",
+		chatCache: "本机对话缓存",
+		chatCacheHint: "打开的对话在本机保留 30 天，包含工具输出。关闭会清除本机副本，不删除服务器记录。",
+		clearChatCache: "清除缓存",
+		cacheCleared: "已清除本机对话缓存",
+		cacheFailed: "缓存不可用",
+		cacheAll: "预取全部",
+		cacheSync: "重新同步当前对话",
+		cacheConfirm: "下载此服务器上所有可用的个人对话？可能消耗大量流量和存储空间。请保持页面可见。",
+		cacheDone: "完整缓存 {done}/{total} 个对话",
 		recycleDays: "会话回收",
 		recycleDaysHint: "超过设定天数未活动的会话会自动从左侧列表移除以减轻负担（文件保留，不会删除）。0 表示不回收。",
 		days: "天",
@@ -322,6 +331,15 @@ const M = defineMessages({
 		reset: "Reset",
 		compactPercentHint: "Compact once the context is this full. Lower keeps the window roomier but drops detail sooner.",
 		compactPercentOff: "Auto-compaction is off, so this has no effect until you turn it back on.",
+		chatCache: "Local chat cache",
+		chatCacheHint: "Opened chats, including tool results, are kept for 30 days. Turning this off clears local copies, not server history.",
+		clearChatCache: "Clear cache",
+		cacheCleared: "Local chat cache cleared",
+		cacheFailed: "Cache unavailable",
+		cacheAll: "Prefetch all",
+		cacheSync: "Resync current chat",
+		cacheConfirm: "Download all available personal chats from this server? This may use significant data and storage. Keep this page visible.",
+		cacheDone: "Fully cached {done}/{total} chats",
 		recycleDays: "Session recycling",
 		recycleDaysHint: "Chats idle for more than this many days drop out of the sidebar list to lighten the load (files are kept, nothing is deleted). 0 turns it off.",
 		days: "days",
@@ -667,6 +685,32 @@ function DefaultPermissionRow() {
 					</option>
 				))}
 			</Select>
+		</Row>
+	);
+}
+
+function ChatCacheRow() {
+	const t = useT(M);
+	const supported = useStore((s) => !!s.hostInfo?.chatCacheId);
+	const active = useStore((s) => s.session?.id);
+	const [enabled, setEnabled] = useState(chatCacheEnabled);
+	const [busy, setBusy] = useState(false);
+	const prefetch = async () => {
+		if (!window.confirm(t("cacheConfirm"))) return;
+		setBusy(true);
+		try {
+			const result = await prefetchChats();
+			toast(result ? t("cacheDone", result) : t("cacheFailed"));
+		} finally { setBusy(false); }
+	};
+	return (
+		<Row label={t("chatCache")} hint={t("chatCacheHint")}>
+			<div className="flex flex-wrap items-center justify-end gap-2">
+				{enabled && supported && <Button variant="outline" disabled={busy} onClick={prefetch}>{t("cacheAll")}</Button>}
+				{enabled && active && <Button variant="outline" disabled={busy} onClick={() => void resyncChat()}>{t("cacheSync")}</Button>}
+				{enabled && <Button variant="outline" onClick={async () => toast(t(await clearChatCache() ? "cacheCleared" : "cacheFailed"))}>{t("clearChatCache")}</Button>}
+				<Toggle checked={enabled} onChange={(value) => { setChatCacheEnabled(value); setEnabled(value); }} />
+			</div>
 		</Row>
 	);
 }
@@ -1027,6 +1071,7 @@ function ChatSettings() {
 						)}
 						<CompactPercentRow />
 						<RecycleDaysRow />
+						<ChatCacheRow />
 						<Row label={t("sendMode")} hint={t("sendModeHint")}>
 							<Segmented<SendMode>
 								value={prefs.sendMode}

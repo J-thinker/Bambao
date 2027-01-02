@@ -978,7 +978,7 @@ function Actions({ index, indices, text, canRetry, align, onEdit }: { index: num
 	const reason = (supported: boolean | undefined, feature: ParityFeature, node: ReactNode) => (supported === false ? <span title={onlySupported(feature, lang)}>{node}</span> : node);
 	const btn = "rounded-md p-1.5 text-ink-500 transition-[background-color,color,transform] duration-150 hover:bg-ink-800 hover:text-ink-100 active:scale-90 disabled:pointer-events-none disabled:opacity-30";
 	return (
-		<div className={clsx("mt-1 flex gap-0.5 opacity-0 transition-opacity group-hover/msg:opacity-100 focus-within:opacity-100 nohover:opacity-100", align === "end" && "justify-end")}>
+		<div className={clsx("mt-1 flex gap-0.5 opacity-0 transition-opacity group-hover/msg:opacity-100 focus-within:opacity-100 nohover:opacity-100", align === "end" && "justify-end max-md:group-has-[.prompt-scrubber]/chat:pr-8")}>
 			<button
 				type="button"
 				className={btn}
@@ -1247,7 +1247,11 @@ export function MessageList({
 	streaming,
 	pending,
 	jumpRef,
+	jumpUntil,
+	scrubbing,
 }: {
+	jumpUntil: { current: number };
+	scrubbing: { current: boolean };
 	/** Filled with a function that brings the turn at an absolute index into view, mounting earlier turns if needed. */
 	jumpRef?: { current: ((at: number) => void) | null };
 	messages: ChatMessage[];
@@ -1450,6 +1454,12 @@ export function MessageList({
 		const near = () => el.getBoundingClientRect().bottom > scroller.getBoundingClientRect().top - 300;
 		const load = () => {
 			const now = Date.now();
+			// A prior fling can still be inside the 400ms intent window when a rail jump scrolls up.
+			if (scrubbing.current || now < jumpUntil.current) {
+				lastGesture = 0;
+				held = false;
+				return;
+			}
 			if (now - lastLoad < COOLDOWN || !near()) return;
 			lastLoad = now;
 			void showMoreRef.current();
@@ -1490,7 +1500,7 @@ export function MessageList({
 			window.removeEventListener("pointerup", onUp);
 			window.removeEventListener("pointercancel", onUp);
 		};
-	}, [more]);
+	}, [more, jumpUntil, scrubbing]);
 
 	// A message outside any assistant turn shows the tidies anchored at it right after itself (calm view only).
 	const withTidyRows = (i: number, node: ReactNode): ReactNode => {

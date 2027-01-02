@@ -131,7 +131,7 @@ export type SessionEvent =
 	| { type: "subagents_patch"; runs: SubagentRun[] }
 	/** History rewritten (delete / retry / tree navigation): replace the client's message list. */
 	/** The latest turns after the history changed; `offset` is the index of `messages[0]` in the whole conversation (absent: 0). */
-	| { type: "messages_reset"; messages: ChatMessage[]; offset?: number }
+	| { type: "messages_reset"; messages: ChatMessage[]; offset?: number; history?: HistoryDelta }
 	/** The conversation's goal (/goal) was set, progressed, finished or cleared; `null` means there is none. */
 	| { type: "goal_update"; goal: GoalState | null }
 	/** 问一下: the side thread changed (question asked, answer finished or failed, cleared, restored, model picked). */
@@ -765,7 +765,18 @@ export interface SubagentDetail {
 	complete: boolean;
 }
 
+/** Server-computed cyrb53 samples of wire messages, not an integrity proof. */
+export interface HistoryStamp { count: number; anchors: [index: number, digest: number][] }
+export interface HistoryDelta extends HistoryStamp {
+	/** The normal tail starts here; messages before keep are already on the client. */
+	start: number;
+	keep: number;
+	/** One digest per transmitted message, starting at max(start, keep). */
+	digests: number[];
+}
+
 export interface SessionSnapshot {
+	history?: HistoryDelta;
 	id: string;
 	name?: string;
 	cwd: string;
@@ -1159,6 +1170,8 @@ export interface PluginPublishInput {
 export interface PanelInfo { plugin: string; id: string; title: string; icon?: string; url: string }
 
 export interface HostInfo {
+	/** Stable per installation; null explicitly prohibits persistence for a guest. */
+	chatCacheId?: string | null;
 	version: string;
 	piVersion: string;
 	protocol: number;
@@ -2133,7 +2146,7 @@ export interface RpcMethods {
 	 * fewer when they are large); `tail` can ask for fewer, not more.
 	 */
 	/** `patches`: the client takes `subagents_patch`; without it every change to the runs arrives as the whole list. */
-	"session.open": { params: { sessionId: string; tail?: number; patches?: true }; result: SessionSnapshot };
+	"session.open": { params: { sessionId: string; tail?: number; patches?: true; have?: HistoryStamp }; result: SessionSnapshot };
 	/** The `turns` turns that precede message index `before`, for scrolling back through a long conversation. */
 	/** The untruncated content of one tool result of a conversation (see `ToolResultMessage.truncatedChars`). */
 	"session.toolResult": { params: { sessionId: string; toolCallId: string }; result: { content: ToolResultMessage["content"] } };
@@ -2146,7 +2159,7 @@ export interface RpcMethods {
 	/** A one-time address (valid for a minute) at `/api/download/<id>` that streams the file; for shells that cannot save a blob. */
 	"file.link": { params: { sessionId: string; path: string }; result: { id: string; name: string } };
 	/** Turns before index `before`, as many as the server's page limit allows; `turns` can ask for fewer. */
-	"session.messages": { params: { sessionId: string; before: number; turns?: number }; result: { messages: ChatMessage[]; offset: number } };
+	"session.messages": { params: { sessionId: string; before: number; turns?: number; verify?: boolean; history?: boolean; have?: HistoryStamp }; result: { messages: ChatMessage[]; offset: number; digests?: number[]; history?: HistoryDelta; marks?: PromptMark[] } };
 	/** Every prompt of the conversation in short, including the ones before the loaded pages (the timeline beside the chat). */
 	"session.prompts": { params: { sessionId: string }; result: { prompts: PromptMark[] } };
 	/**
@@ -2715,6 +2728,7 @@ export function splitReferenceNote(text: string): { text: string; chats: Referen
 
 /** One prompt of a conversation, in short, for the timeline beside the chat. */
 export interface PromptMark {
+	ts?: number;
 	/** Index of the message in the whole conversation. */
 	at: number;
 	/** What the user typed, on one line and cut short; without the attachment note and the expanded skill. */
@@ -2737,14 +2751,14 @@ function cutPrompt(text: string, max: number): string {
 export function promptMark(m: UserMessage, at: number, maxChars = PROMPT_MARK_CHARS): PromptMark | null {
 	const raw = typeof m.content === "string" ? m.content : m.content.map((c) => (c.type === "text" ? c.text : "")).join("");
 	const goal = parseGoalDirective(raw);
-	if (goal) return goal.turn <= 1 ? { at, text: cutPrompt(goal.objective, maxChars), images: 0, files: [], goal: true } : null;
+	if (goal) return goal.turn <= 1 ? { at, ts: m.timestamp, text: cutPrompt(goal.objective, maxChars), images: 0, files: [], goal: true } : null;
 	const attached = splitAttachmentNote(raw);
 	const files = attached.files;
 	const { text } = splitReferenceNote(attached.text);
 	// `/skill:name` expands to a <skill> block ahead of the user's words.
 	const skill = /^<skill name="([^"]*)"[^>]*>[\s\S]*?<\/skill>(?:\r?\n){0,2}/.exec(text);
 	const images = typeof m.content === "string" ? 0 : m.content.filter((c) => c.type === "image").length;
-	return { at, text: cutPrompt(skill ? text.slice(skill[0].length) : text, maxChars), images, files: files.map((f) => f.name), ...(skill ? { skill: skill[1] ?? "" } : {}) };
+	return { at, ts: m.timestamp, text: cutPrompt(skill ? text.slice(skill[0].length) : text, maxChars), images, files: files.map((f) => f.name), ...(skill ? { skill: skill[1] ?? "" } : {}) };
 }
 
 /** Every prompt of a conversation, oldest first. */

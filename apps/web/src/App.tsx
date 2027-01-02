@@ -558,7 +558,7 @@ export function App() {
 		<>
 			<main className="relative flex min-w-0 flex-1 flex-col">
 				<Suspense fallback={<ViewLoading />}>
-					{view === "focus" ? <FocusPanel /> : detachedChat && !sessionId ? <div className="m-auto text-ink-400">{booted ? "无法打开对话 / Chat unavailable" : "…"}</div> : view === "settings" ? <SettingsView /> : view === "groups" ? <GroupsView /> : view === "studio" ? <StudioView /> : <ChatView />}
+					{view === "focus" ? <FocusPanel /> : detachedChat && !sessionId ? <div className="m-auto text-ink-400">{booted ? "无法打开对话 / Chat unavailable" : "…"}</div> : view === "settings" ? <SettingsView /> : view === "groups" ? <GroupsView /> : view === "studio" ? <StudioView /> : <ChatView drawerOpen={isMobile && sidebar} />}
 				</Suspense>
 				{view !== "focus" && view !== "chat" && view !== "groups" && view !== "studio" && view !== "settings" && (
 					<Modal key={typeof view === "object" ? view.panel : view} onClose={closeView} floatingClose={typeof view === "object"}>

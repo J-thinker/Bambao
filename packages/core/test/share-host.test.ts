@@ -111,6 +111,8 @@ describe("a share guest through the host", () => {
 
 	it("tells a guest its own grant, and nobody else", async () => {
 		const { guest, grantId } = await guestFor("chat");
+		expect((await host.call("host.info", {}, guest)).chatCacheId).toBeNull();
+		expect((await host.call("host.info", {})).chatCacheId).toBeTruthy();
 		await expect(host.call("share.whoami", {}, guest)).resolves.toMatchObject({ id: grantId, level: "chat", label: "小王" });
 		await expect(host.call("share.whoami", {})).rejects.toMatchObject({ code: "shareForbidden" });
 		await host.call("share.revoke", { id: grantId });

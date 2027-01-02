@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -13,6 +13,8 @@ import {
 	BAMBAO_GATEWAY_ID,
 	withAttachmentNote,
 	type ChatMessage,
+	type HistoryStamp,
+	type HistoryDelta,
 	type SessionStats,
 	encodeError,
 	type ModelPricing,
@@ -249,6 +251,63 @@ export function tailPage(messages: readonly ChatMessage[], end: number, turns: n
 	}
 	// Ran out of history before either limit: everything up to `end` goes, including anything before the first user message.
 	return { messages: newestFirst.reverse(), offset: start };
+}
+
+// A persistent random installation id separates hosts behind the same URL (and desktop port changes).
+function cacheIdentity(dir: string): string {
+	const file = join(dir, "chat-cache-id");
+	try { writeFileSync(file, randomUUID(), { flag: "wx", mode: 0o600 }); } catch { /* normally already exists */ }
+	try { return readFileSync(file, "utf8").trim() || randomUUID(); } catch { return randomUUID(); }
+}
+
+// cyrb53 (bryc), seed 0. Non-cryptographic cache equality only.
+function wireDigest(message: ChatMessage): number {
+	const text = JSON.stringify(slimMessage(message));
+	let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text.charCodeAt(i);
+		h1 = Math.imul(h1 ^ ch, 2654435761);
+		h2 = Math.imul(h2 ^ ch, 1597334677);
+	}
+	h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+	h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+	return 4294967296 * (h2 & 0x1fffff) + (h1 >>> 0);
+}
+
+// Always include both ends. Widen the stride for very long chats (64 samples max).
+function anchorIndices(count: number): number[] {
+	if (!count) return [];
+	const step = 64 * Math.max(1, Math.ceil((count - 1) / (63 * 64)));
+	const indices = [];
+	for (let i = count - 1; i > 0; i -= step) indices.push(i);
+	return indices.concat(0).reverse();
+}
+
+export function historyDelta(all: readonly ChatMessage[], start: number, have?: HistoryStamp): HistoryDelta {
+	const count = all.length;
+	const samples = new Map<number, number>();
+	function at(i: number) {
+		const digest = samples.get(i) ?? wireDigest(all[i]!);
+		samples.set(i, digest);
+		return digest;
+	}
+	let keep = 0;
+	if (have && Number.isSafeInteger(have.count) && have.count >= start && have.count <= count && Array.isArray(have.anchors)) {
+		const expected = anchorIndices(have.count);
+		if (expected.length === have.anchors.length) {
+			for (const [k, i] of expected.entries()) {
+				const pair = have.anchors[k];
+				if (!Array.isArray(pair) || pair[0] !== i || pair[1] !== at(i)) break;
+				keep = i + 1;
+			}
+		}
+	}
+	// A gap cannot be spliced into the bounded local tail.
+	if (keep < start) keep = 0;
+	const anchors: HistoryStamp["anchors"] = anchorIndices(count).map(i => [i, at(i)]);
+	const digests = [];
+	for (let i = keep || start; i < count; i++) digests.push(at(i));
+	return { start, keep, count, anchors, digests };
 }
 
 /** A client's requested number of turns, held to the server's limit. */
@@ -1574,17 +1633,20 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 		return ref.runtime === "pi" ? undefined : this.index.get(ref.id)?.gateway;
 	}
 
-	private snapshot(live: LiveSession, tail?: number): SessionSnapshot {
+	private snapshot(live: LiveSession, tail?: number, have?: HistoryStamp): SessionSnapshot {
 		const s = live.session.snapshotState();
 		const page = tailPage(s.messages, s.messages.length, turnsWanted(tail, OPEN_TURNS));
+		const history = have && !s.isStreaming ? historyDelta(s.messages, page.offset, have) : undefined;
+		const offset = history?.keep || page.offset;
 		return {
 			id: s.id,
 			name: s.name,
 			cwd: s.cwd,
 			workspaceId: workspaceId(this.worktrees.rootOf(s.cwd)),
 			...this.worktreeField(s.id),
-			messages: page.messages,
-			...(page.offset > 0 ? { messageOffset: page.offset } : {}),
+			messages: page.messages.slice(offset - page.offset),
+			...(offset > 0 ? { messageOffset: offset } : {}),
+			...(history ? { history } : {}),
 			model: s.model,
 			thinkingLevel: s.thinkingLevel,
 			availableThinkingLevels: s.availableThinkingLevels,
@@ -1728,9 +1790,14 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 	// ---------- message operations ----------
 
 	private resetMessages(id: string, live: LiveSession): void {
-		const all = live.session.snapshotState().messages;
+		const { messages: all, isStreaming } = live.session.snapshotState();
 		const page = tailPage(all, all.length, OPEN_TURNS);
-		this.listener.event(id, { type: "messages_reset", messages: page.messages, ...(page.offset > 0 ? { offset: page.offset } : {}) });
+		// The rewind may have removed more than the requested index. Verify the actual
+		// replacement instead of promising an unverified prefix to every subscriber.
+		this.listener.event(id, {
+			type: "messages_reset", messages: page.messages, ...(page.offset > 0 ? { offset: page.offset } : {}),
+			...(!isStreaming ? { history: historyDelta(all, page.offset) } : {}),
+		});
 		this.listener.sessionsChanged();
 	}
 
@@ -1964,8 +2031,10 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 
 	// ---------- RPC handlers ----------
 
+	private chatCacheId?: string;
 	private readonly handlers: Handlers = {
-		"host.info": () => ({
+		"host.info": (_, caller) => ({
+			chatCacheId: isShareIdentity(caller?.identity) ? null : (this.chatCacheId ??= cacheIdentity(this.runtime.dataDir)),
 			version: BAMBAO_VERSION,
 			piVersion: this.pi?.version ?? "",
 			protocol: PROTOCOL_VERSION,
@@ -2027,10 +2096,10 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 			return this.snapshot(live);
 		},
 		"session.transfer": async ({ sessionId, cwd, mode }) => ({ sessionId: await this.transferSession(sessionId, cwd, mode === "move") }),
-		"session.open": async ({ sessionId, tail }) => {
+		"session.open": async ({ sessionId, tail, have }) => {
 			const live = await this.open(sessionId);
 			this.warmed = this.warmed.filter((id) => id !== sessionId);
-			return this.snapshot(live, tail);
+			return this.snapshot(live, tail, have);
 		},
 		"session.warm": async ({ sessionId }) => {
 			// Only PI sessions are cheap to hold; the others would start a child process for a hover.
@@ -2065,10 +2134,20 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 			if (!file) throw new AppError("fileNotFound", { path });
 			return readChunk(file, offset, length);
 		},
-		"session.messages": async ({ sessionId, before, turns }) => {
-			const messages = (await this.open(sessionId)).session.snapshotState().messages;
+		"session.messages": async ({ sessionId, before, turns, verify, history, have }) => {
+			// Bulk prefetch must not launch a runtime for every dormant file-backed chat.
+			const kind = this.index.get(sessionId)?.runtime ?? "pi";
+			const cold = (verify || history) && !this.live.has(sessionId) && (kind === "pi" || kind === "claude-code");
+			const state = cold ? { messages: await this.sessionHistory(sessionId), isStreaming: false } : (await this.open(sessionId)).session.snapshotState();
+			const messages = state.messages;
 			const end = Math.max(0, Math.min(before, messages.length));
-			return tailPage(messages, end, turnsWanted(turns, PAGE_TURNS));
+			const page = tailPage(messages, end, turnsWanted(turns, PAGE_TURNS));
+			if (history && !state.isStreaming && end === messages.length) {
+				const delta = historyDelta(messages, page.offset, have);
+				const offset = delta.keep || page.offset;
+				return { offset, messages: page.messages.slice(offset - page.offset), history: delta, marks: promptMarks(messages) };
+			}
+			return verify ? { ...page, digests: page.messages.map(wireDigest) } : page;
 		},
 		"session.prompts": async ({ sessionId }) => ({ prompts: promptMarks((await this.open(sessionId)).session.snapshotState().messages) }),
 		"session.suggestReplies": ({ sessionId }) => this.suggestReplies(sessionId),

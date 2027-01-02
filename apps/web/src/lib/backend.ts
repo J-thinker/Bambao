@@ -1,3 +1,4 @@
+import { clearChats } from "./chat-store.ts";
 import { setSplashStatus } from "./splash.ts";
 import type { BackendTarget } from "./client.ts";
 import { localizeError } from "./errors.ts";
@@ -275,6 +276,7 @@ export function saveSession(target: BackendTarget, token: string): void {
 
 /** Forget the saved session of the server this page is connected to. */
 export function clearSession(target: BackendTarget): void {
+	void clearChats();
 	if (target.httpBase === location.origin) saveSameOriginToken(null);
 	localStorage.setItem(HISTORY_KEY, JSON.stringify(loadServerHistory().map((x) => (x.url === target.httpBase ? { url: x.url } : x))));
 	const remote = loadRemote();

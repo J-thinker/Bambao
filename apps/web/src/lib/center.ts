@@ -9,7 +9,7 @@ import { create } from "zustand";
 import { localizeError } from "./errors.ts";
 import { defineMessages, tr } from "./i18n.ts";
 import { openExternal } from "./links.ts";
-import { toast, useStore } from "./store.ts";
+import { clearChatCache, toast, useStore } from "./store.ts";
 
 
 const M = defineMessages({
@@ -197,6 +197,7 @@ export async function logoutCenter(): Promise<void> {
 	if (!client) return;
 	try {
 		await client.rpc("center.logout", {});
+		await clearChatCache();
 	} catch (err) {
 		toast(errText(err), "error");
 	}
